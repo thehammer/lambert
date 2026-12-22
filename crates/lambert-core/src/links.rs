@@ -78,7 +78,7 @@ pub enum LinkItem<'a> {
 }
 
 /// Every node's links.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Links {
     nodes: HashMap<String, NodeLinks>,
     /// Ids of jobs whose `Node:` line names a goal that has children.
