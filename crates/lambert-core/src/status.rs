@@ -169,37 +169,43 @@ pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>)
     let nodes = ids
         .iter()
         .map(|id| {
-            let node = &tree.node(id).expect("listed id").node;
-            let (status, computed_on) = statuses.memo[*id].clone();
-            let mut blocked_on = node.blocked_on.clone();
-            for entry in computed_on {
-                if !blocked_on.contains(&entry) {
-                    blocked_on.push(entry);
-                }
-            }
-            let tasks = tasks_beneath(tree, &statuses.memo, id);
-            let framed = tree.is_framed(id);
-            let computed = NodeComputed {
-                status,
-                blocked_on,
-                progress: framed.then(|| Progress {
-                    done: tasks
-                        .iter()
-                        .filter(|t| statuses.memo[**t].0 == Status::Done)
-                        .count(),
-                    total: tasks.len(),
-                }),
-                first_try: framed.then(|| first_try(links, &statuses.memo, &tasks)),
-                activity: activity(tree, links, runs, id),
-                ready_tasks: tasks
-                    .iter()
-                    .filter(|t| statuses.memo[**t].0 == Status::Ready)
-                    .count(),
-            };
+            let computed = node_computed(tree, links, runs, &statuses.memo, id);
             (id.to_string(), computed)
         })
         .collect();
     Computed { nodes }
+}
+
+/// Everything [`compute`] derives for one node, from the finished status memo.
+fn node_computed(
+    tree: &Tree,
+    links: &Links,
+    runs: &HashMap<String, FrameRunView>,
+    memo: &Memo,
+    id: &str,
+) -> NodeComputed {
+    let node = &tree.node(id).expect("listed id").node;
+    let (status, computed_on) = memo[id].clone();
+    let mut blocked_on = node.blocked_on.clone();
+    for entry in computed_on {
+        if !blocked_on.contains(&entry) {
+            blocked_on.push(entry);
+        }
+    }
+    let tasks = tasks_beneath(tree, memo, id);
+    let tasks_with = |wanted: Status| tasks.iter().filter(|t| memo[**t].0 == wanted).count();
+    let framed = tree.is_framed(id);
+    NodeComputed {
+        status,
+        blocked_on,
+        progress: framed.then(|| Progress {
+            done: tasks_with(Status::Done),
+            total: tasks.len(),
+        }),
+        first_try: framed.then(|| first_try(links, memo, &tasks)),
+        activity: activity(tree, links, runs, id),
+        ready_tasks: tasks_with(Status::Ready),
+    }
 }
 
 /// Decide which computed statuses to write back (bet B4: edge-triggered).
@@ -252,11 +258,14 @@ fn unique_ids(tree: &Tree) -> Vec<&str> {
         .collect()
 }
 
-/// Memoised status of each node with the `blocked_on` entries it computed.
+/// Each node's status with the `blocked_on` entries it computed, by node id.
+type Memo = HashMap<String, (Status, Vec<String>)>;
+
+/// Memoised status of each node.
 struct Statuses<'a> {
     tree: &'a Tree,
     links: &'a Links,
-    memo: HashMap<String, (Status, Vec<String>)>,
+    memo: Memo,
     /// Ids being computed, to cut `after` or `superseded_by` loops.
     visiting: HashSet<String>,
 }
@@ -418,11 +427,7 @@ fn created_at(job: &LinkedJob) -> Option<DateTime<Utc>> {
 }
 
 /// Non-abandoned tasks beneath `id` at any depth.
-fn tasks_beneath<'a>(
-    tree: &'a Tree,
-    memo: &HashMap<String, (Status, Vec<String>)>,
-    id: &str,
-) -> Vec<&'a str> {
+fn tasks_beneath<'a>(tree: &'a Tree, memo: &Memo, id: &str) -> Vec<&'a str> {
     let mut seen = HashSet::new();
     tree.descendants(id)
         .into_iter()
@@ -434,11 +439,7 @@ fn tasks_beneath<'a>(
 
 /// Tasks that have had a job, and those done by their first and only job with
 /// no retry and no escalation.
-fn first_try(
-    links: &Links,
-    memo: &HashMap<String, (Status, Vec<String>)>,
-    tasks: &[&str],
-) -> FirstTry {
+fn first_try(links: &Links, memo: &Memo, tasks: &[&str]) -> FirstTry {
     let mut out = FirstTry {
         tasks_run: 0,
         succeeded_first_try: 0,
