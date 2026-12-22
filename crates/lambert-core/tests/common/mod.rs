@@ -10,6 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use chrono::{DateTime, Utc};
 use lambert_core::sources::{DocPrint, JobFacts, JobState, LinkSources, PrFacts, PrStatus};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -84,6 +85,11 @@ pub trait JobFactsExt: Sized {
     fn plan_source(self, path: impl Into<PathBuf>) -> Self;
     /// A plan whose `Node:` lines name `node_ids` (and nothing else about it).
     fn names_nodes(self, node_ids: &[&str]) -> Self;
+    fn created_at(self, at: DateTime<Utc>) -> Self;
+    fn started_at(self, at: DateTime<Utc>) -> Self;
+    fn finished_at(self, at: DateTime<Utc>) -> Self;
+    fn retry_count(self, n: u32) -> Self;
+    fn escalation_count(self, n: u32) -> Self;
 }
 
 impl JobFactsExt for JobFacts {
@@ -111,6 +117,31 @@ impl JobFactsExt for JobFacts {
         let seed = format!("job-plan:{}", self.id);
         self.plan(print(&seed, None, node_ids))
     }
+
+    fn created_at(mut self, at: DateTime<Utc>) -> Self {
+        self.created_at = Some(at);
+        self
+    }
+
+    fn started_at(mut self, at: DateTime<Utc>) -> Self {
+        self.started_at = Some(at);
+        self
+    }
+
+    fn finished_at(mut self, at: DateTime<Utc>) -> Self {
+        self.finished_at = Some(at);
+        self
+    }
+
+    fn retry_count(mut self, n: u32) -> Self {
+        self.retry_count = n;
+        self
+    }
+
+    fn escalation_count(mut self, n: u32) -> Self {
+        self.escalation_count = n;
+        self
+    }
 }
 
 pub fn pr_facts(url: &str, status: PrStatus) -> PrFacts {
@@ -120,6 +151,23 @@ pub fn pr_facts(url: &str, status: PrStatus) -> PrFacts {
         status,
         merged_at: None,
         updated_at: None,
+    }
+}
+
+pub trait PrFactsExt: Sized {
+    fn merged_at(self, at: DateTime<Utc>) -> Self;
+    fn updated_at(self, at: DateTime<Utc>) -> Self;
+}
+
+impl PrFactsExt for PrFacts {
+    fn merged_at(mut self, at: DateTime<Utc>) -> Self {
+        self.merged_at = Some(at);
+        self
+    }
+
+    fn updated_at(mut self, at: DateTime<Utc>) -> Self {
+        self.updated_at = Some(at);
+        self
     }
 }
 

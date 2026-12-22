@@ -16,7 +16,8 @@
 //! conflict graph among a goal's children with its resolutions ([`conflicts`]),
 //! and the edits a resolution makes, planned without touching disk ([`resolve`]),
 //! the host boundary for job and PR facts ([`sources`]) and the links derived
-//! from them ([`links`]).
+//! from them ([`links`]), and the computed status, progress, first-try and
+//! activity of every node with its edge-triggered write-back plan ([`status`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
@@ -33,6 +34,7 @@ pub mod resolve;
 pub mod scan;
 pub mod schema;
 pub mod sources;
+pub mod status;
 pub mod tree;
 pub mod validate;
 pub mod write;
