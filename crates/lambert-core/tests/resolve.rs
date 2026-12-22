@@ -2395,3 +2395,25 @@ fn plan_touches_no_file_whether_it_returns_a_plan_or_a_refusal() {
     assert!(plans >= 5, "the loop must exercise plans: {plans}");
     assert!(refusals >= 5, "the loop must exercise refusals: {refusals}");
 }
+
+#[test]
+fn a_new_node_given_to_a_kind_that_creates_nothing_is_ignored_even_when_its_id_is_unusable() {
+    let unusable = || {
+        let mut n = new_task("../evil");
+        n.approach = None;
+        n
+    };
+    let with_new_node = |mut req: ResolveRequest| {
+        req.new_node = Some(unusable());
+        req
+    };
+    let requests = [
+        with_new_node(reorder("cx.a", "cx.b")),
+        with_new_node(accept("cx.a", "cx.b")),
+        with_new_node(record_semantic("cx.a", "cx.b")),
+    ];
+    for req in &requests {
+        let p = ok(&x_pair(), req);
+        assert!(p.creates.is_empty(), "{:?} created a node", req.kind);
+    }
+}

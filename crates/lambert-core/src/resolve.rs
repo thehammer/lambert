@@ -114,9 +114,15 @@ pub fn plan(
     }
     let targets = targeted_conflicts(tree, goal_id, pair, request)?;
     check_allowed(tree, pair, &targets, request)?;
+    // Only these two kinds create a node; `check_shape` validated its id.
+    let creates = matches!(
+        request.kind,
+        ResolveKind::Merge | ResolveKind::ResolutionNode
+    );
     let new = request
         .new_node
         .as_ref()
+        .filter(|_| creates)
         .map(|n| build_new_node(tree, now, goal_id, n))
         .transpose()?;
     Ok(effects(tree, now, goal_id, pair, &targets, request, new))
