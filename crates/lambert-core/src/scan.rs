@@ -306,7 +306,7 @@ fn parse_file(bytes: &[u8]) -> Parsed {
             Parsed::Node {
                 node: Box::new(node),
                 sha256: sha256_hex(bytes),
-                open_question: body.lines().any(is_open_question_line),
+                open_question: has_open_question(&body),
             }
         }
         Err(problems) => {
@@ -324,6 +324,11 @@ fn parse_file(bytes: &[u8]) -> Parsed {
             }
         }
     }
+}
+
+/// Whether any line of `body` reads as an unanswered question.
+pub(crate) fn has_open_question(body: &str) -> bool {
+    body.lines().any(is_open_question_line)
 }
 
 /// `(?i)^\s*(\*\*)?(open question|tbd\b|\?\?)`
