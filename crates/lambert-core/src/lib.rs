@@ -11,7 +11,8 @@
 //! Chicago-date clock ([`clock`]), the settings the host fills ([`config`]) and
 //! the transcript event store with its lineage chain and summaries ([`events`]),
 //! the scan of node files with its parse cache ([`scan`]) and the trivial gate
-//! a node must pass to be a task ([`gate`]).
+//! a node must pass to be a task ([`gate`]), and the tree index with its
+//! structural problems, lookup and `framer_mode` inheritance ([`tree`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
@@ -24,5 +25,6 @@ pub mod gate;
 pub mod history;
 pub mod scan;
 pub mod schema;
+pub mod tree;
 pub mod validate;
 pub mod write;
