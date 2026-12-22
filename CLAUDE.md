@@ -18,11 +18,12 @@ crates/lambert-core/        The core library.
   src/scan.rs               Repository, Snapshot: which files are nodes, cached parse, unregistered
   src/tree.rs               Tree: navigation, Problem codes, find (closest id), effective_framer_mode
   src/gate.rs               The trivial gate: check, GateReport, TASK_MAX_FILES
+  src/conflicts.rs          The conflict graph: file, interface, one level down, semantic, resolved-when
   src/clock.rs              Clock, SystemClock, FixedClock, Chicago date helpers
   src/config.rs             LambertSettings: what the host fills from its config
   tests/files.rs            The file-layer rules as tests, over synthetic fixtures
   tests/events.rs           The event-store rules as tests
-  tests/scan.rs, tests/gate.rs, tests/tree.rs  The scan, gate and tree rules as tests
+  tests/scan.rs, tests/gate.rs, tests/tree.rs, tests/conflicts.rs  The scan, gate, tree and conflict rules as tests
   tests/fixtures/files/     Synthetic node files
   tests/fixtures/tree/      Synthetic lambert root (prds, children, broken files)
 ```

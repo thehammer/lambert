@@ -12,13 +12,15 @@
 //! the transcript event store with its lineage chain and summaries ([`events`]),
 //! the scan of node files with its parse cache ([`scan`]) and the trivial gate
 //! a node must pass to be a task ([`gate`]), and the tree index with its
-//! structural problems, lookup and `framer_mode` inheritance ([`tree`]).
+//! structural problems, lookup and `framer_mode` inheritance ([`tree`]), and the
+//! conflict graph among a goal's children with its resolutions ([`conflicts`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
 
 pub mod clock;
 pub mod config;
+pub mod conflicts;
 pub mod editor;
 pub mod events;
 pub mod gate;
