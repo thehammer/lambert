@@ -14,7 +14,9 @@
 //! a node must pass to be a task ([`gate`]), and the tree index with its
 //! structural problems, lookup and `framer_mode` inheritance ([`tree`]), and the
 //! conflict graph among a goal's children with its resolutions ([`conflicts`]),
-//! and the edits a resolution makes, planned without touching disk ([`resolve`]).
+//! and the edits a resolution makes, planned without touching disk ([`resolve`]),
+//! the host boundary for job and PR facts ([`sources`]) and the links derived
+//! from them ([`links`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
@@ -26,9 +28,11 @@ pub mod editor;
 pub mod events;
 pub mod gate;
 pub mod history;
+pub mod links;
 pub mod resolve;
 pub mod scan;
 pub mod schema;
+pub mod sources;
 pub mod tree;
 pub mod validate;
 pub mod write;

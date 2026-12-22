@@ -20,12 +20,16 @@ crates/lambert-core/        The core library.
   src/gate.rs               The trivial gate: check, GateReport, TASK_MAX_FILES
   src/conflicts.rs          The conflict graph: file, interface, one level down, semantic, resolved-when
   src/resolve.rs            plan: the edits of a resolution (reorder, merge, resolution node, accept, record semantic), pure
+  src/sources.rs            LinkSources (the host boundary), JobFacts, DocPrint, PrFacts
+  src/links.rs              link_all: derived job/PR links per node with linked_via
   src/clock.rs              Clock, SystemClock, FixedClock, Chicago date helpers
   src/config.rs             LambertSettings: what the host fills from its config
   tests/files.rs            The file-layer rules as tests, over synthetic fixtures
   tests/events.rs           The event-store rules as tests
   tests/scan.rs, tests/gate.rs, tests/tree.rs, tests/conflicts.rs, tests/resolve.rs  The scan, gate, tree, conflict and resolution rules as tests
+  tests/links.rs, tests/common/mod.rs  The link rules as tests; FakeSources helper
   tests/fixtures/files/     Synthetic node files
+  tests/fixtures/board/     Synthetic lambert root with a framed tree and plan files
   tests/fixtures/tree/      Synthetic lambert root (prds, children, broken files)
 ```
 
