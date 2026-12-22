@@ -80,6 +80,11 @@ impl Tree {
         Tree { files, by_id, kids }
     }
 
+    /// Every node file, in path order.
+    pub fn nodes(&self) -> &[NodeFile] {
+        &self.files
+    }
+
     pub fn node(&self, id: &str) -> Option<&NodeFile> {
         self.by_id.get(id).map(|v| &self.files[v[0]])
     }
