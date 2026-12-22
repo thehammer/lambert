@@ -1,0 +1,4 @@
+# Pinned on purpose: a new stable must not turn main red. Bump deliberately.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]

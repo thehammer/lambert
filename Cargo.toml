@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["crates/lambert-core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/thehammer/lambert"
+rust-version = "1.85"
+
+[workspace.dependencies]
+lambert-core = { path = "crates/lambert-core", version = "0.1.0" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+chrono-tz = { version = "0.10" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+uuid = { version = "1", features = ["v4"] }

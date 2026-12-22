@@ -1,0 +1,17 @@
+[package]
+name = "lambert-core"
+description = "Lambert: hierarchical planning and plan-repository system. Node schema, validation, lossless editor, conflict-safe writes, event store, tree and framer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+uuid.workspace = true
