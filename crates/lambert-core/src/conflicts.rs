@@ -305,7 +305,8 @@ fn counts(tree: &Tree, r: &Resolution, a: &Node, b: &Node, kind: ConflictKind) -
                     .node(id)
                     .is_some_and(|f| f.node.status != Status::Abandoned)
         }),
-        ResolutionKind::Reorder | ResolutionKind::Merge => true,
+        ResolutionKind::Reorder => ordered_first(tree, a, b).is_some(),
+        ResolutionKind::Merge => true,
     }
 }
 

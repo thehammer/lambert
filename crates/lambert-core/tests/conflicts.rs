@@ -947,6 +947,20 @@ fn an_accept_entry_resolves_a_file_conflict_and_the_view_copies_the_entry() {
 }
 
 #[test]
+fn a_recorded_reorder_entry_without_after_links_does_not_resolve_the_pair() {
+    let r = report(&replace(
+        pair_sharing_x(),
+        N::task("cx.a")
+            .touches(&["src/x.rs"])
+            .resolved(Res::new("cx.b", "reorder", "file")),
+    ));
+
+    let c = only(&r);
+    assert!(c.resolution.is_none());
+    assert_eq!(r.unresolved, 1);
+}
+
+#[test]
 fn a_resolution_entry_on_the_other_sibling_resolves_the_pair_too() {
     let r = report(&replace(
         pair_sharing_x(),
