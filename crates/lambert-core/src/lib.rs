@@ -9,7 +9,9 @@
 //! a lossless front-matter editor ([`editor`]), conflict-safe single- and
 //! multi-file writes ([`write`]), the log of tool writes ([`history`]), a
 //! Chicago-date clock ([`clock`]), the settings the host fills ([`config`]) and
-//! the transcript event store with its lineage chain and summaries ([`events`]).
+//! the transcript event store with its lineage chain and summaries ([`events`]),
+//! the scan of node files with its parse cache ([`scan`]) and the trivial gate
+//! a node must pass to be a task ([`gate`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
@@ -18,7 +20,9 @@ pub mod clock;
 pub mod config;
 pub mod editor;
 pub mod events;
+pub mod gate;
 pub mod history;
+pub mod scan;
 pub mod schema;
 pub mod validate;
 pub mod write;
