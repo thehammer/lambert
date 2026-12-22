@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+async-trait.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 serde.workspace = true
@@ -17,4 +18,5 @@ sha2.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+futures = "0.3"
 tempfile = "3"
