@@ -22,12 +22,14 @@ crates/lambert-core/        The core library.
   src/resolve.rs            plan: the edits of a resolution (reorder, merge, resolution node, accept, record semantic), pure
   src/sources.rs            LinkSources (the host boundary), JobFacts, DocPrint, PrFacts
   src/links.rs              link_all: derived job/PR links per node with linked_via
+  src/status.rs             compute: task/goal status, progress, first-try, activity; sync_plan; Reason, FrameRunView
   src/clock.rs              Clock, SystemClock, FixedClock, Chicago date helpers
   src/config.rs             LambertSettings: what the host fills from its config
   tests/files.rs            The file-layer rules as tests, over synthetic fixtures
   tests/events.rs           The event-store rules as tests
   tests/scan.rs, tests/gate.rs, tests/tree.rs, tests/conflicts.rs, tests/resolve.rs  The scan, gate, tree, conflict and resolution rules as tests
   tests/links.rs, tests/common/mod.rs  The link rules as tests; FakeSources helper
+  tests/status.rs           The status, roll-up, progress, first-try, activity and sync rules as tests
   tests/fixtures/files/     Synthetic node files
   tests/fixtures/board/     Synthetic lambert root with a framed tree and plan files
   tests/fixtures/tree/      Synthetic lambert root (prds, children, broken files)
