@@ -1,0 +1,44 @@
+# Lambert — project notes for Claude Code
+
+Lambert is a hierarchical planning system. Everything in it is a node, and every
+node is a markdown file whose YAML front matter is the node. See `README.md`.
+
+## Layout
+
+```
+crates/lambert-core/        The core library.
+  src/schema.rs             Node and its field types
+  src/validate.rs           split (front matter offsets), parse (every fault at once)
+  src/editor.rs             FrontMatterText: lossless, key-at-a-time front-matter editor
+  src/write.rs              Conflict-safe writes, prepend, create, all-or-none Changeset
+  src/history.rs            HistoryLog: history.jsonl of tool writes
+  src/clock.rs              Clock, SystemClock, FixedClock, Chicago date helpers
+  src/config.rs             LambertSettings: what the host fills from its config
+  tests/files.rs            The file-layer rules as tests, over synthetic fixtures
+  tests/fixtures/files/     Synthetic node files
+```
+
+## Rules
+
+- **`lambert-core` never depends on a host.** No Nostromo or Mother code, no host
+  paths (`~/.mother`, `~/.nostromo`, `~/.config`), no env var read for a
+  location. The host passes every directory and every external fact (jobs, PR
+  states, callers) through types and traits the crate defines.
+- **No async runtime in the library.** `async-trait` and `futures` are allowed
+  when a later slice needs them; `tokio` only as a dev-dependency. File I/O is
+  allowed: files are the store.
+- **Stored shapes are a contract.** Node front matter, `history.jsonl` lines and
+  (later) the event log and run records are read back from disk. Changes are
+  additive.
+- **Public repo: synthetic fixtures only.** No organisation, host, person or
+  private repository names in code, comments, fixtures, docs or PR text.
+- **Behaviour changes come with a test** under `crates/lambert-core/tests/`,
+  named as a sentence stating the rule.
+
+## Checks
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```

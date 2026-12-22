@@ -10,4 +10,4 @@ Lambert models every plan as a **node** in a tree. A PRD is a root node. Goals d
 
 ## Status
 
-Early development. Used by [Nostromo](https://github.com/thehammer/nostromo).
+`lambert-core` currently provides the file layer: the node schema and validation (every fault reported at once), a lossless front-matter editor that never disturbs a body or a hand edit, conflict-safe single-file and all-or-none multi-file writes, a log of tool writes, a Chicago-date clock and a settings type the host fills from its own config. Used by [Nostromo](https://github.com/thehammer/nostromo).

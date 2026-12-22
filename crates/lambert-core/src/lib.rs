@@ -1,4 +1,20 @@
+//! Lambert core: the pure library under the planning system.
+//!
+//! Everything in Lambert is a **node**, and every node is a markdown file whose
+//! YAML front matter is the node. The files are the only store of record: an
+//! operator may edit front matter by hand, tools see the change at their next
+//! call, and a tool write never disturbs a body or loses a hand edit.
+//!
+//! This crate holds the node schema and validation ([`schema`], [`validate`]),
+//! a lossless front-matter editor ([`editor`]), conflict-safe single- and
+//! multi-file writes ([`write`]), the log of tool writes ([`history`]), a
+//! Chicago-date clock ([`clock`]) and the settings the host fills ([`config`]).
+//!
+//! The crate knows nothing about its host. The host passes every directory and
+//! every external fact through the types and traits defined here.
+
 pub mod clock;
+pub mod config;
 pub mod editor;
 pub mod history;
 pub mod schema;
