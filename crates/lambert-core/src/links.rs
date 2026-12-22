@@ -184,8 +184,20 @@ pub fn link_all(tree: &Tree, sources: &dyn LinkSources, root: &Path) -> Links {
             }
         }
         for raw in &f.node.prs {
-            let url = sources.canonical_pr(raw).unwrap_or_else(|| raw.clone());
-            link_pr(links, sources, url, LinkedVia::FrontMatter);
+            match sources.canonical_pr(raw) {
+                Some(url) => link_pr(links, sources, url, LinkedVia::FrontMatter),
+                // Not a PR reference: keep the text as written, state unknown,
+                // and never hand it to `pr()`.
+                None => upsert_pr(
+                    links,
+                    LinkedPr {
+                        url: raw.clone(),
+                        status: PrStatus::Unknown,
+                        linked_via: LinkedVia::FrontMatter,
+                        facts: None,
+                    },
+                ),
+            }
         }
     }
 
@@ -278,16 +290,21 @@ fn upsert_job(links: &mut NodeLinks, new: LinkedJob) {
 }
 
 fn link_pr(links: &mut NodeLinks, sources: &dyn LinkSources, url: String, via: LinkedVia) {
-    match links.prs.iter_mut().find(|p| p.url == url) {
-        Some(old) => old.linked_via = old.linked_via.min(via),
-        None => {
-            let facts = sources.pr(&url);
-            links.prs.push(LinkedPr {
-                status: facts.as_ref().map_or(PrStatus::Unknown, |f| f.status),
-                url,
-                linked_via: via,
-                facts,
-            });
-        }
+    let facts = sources.pr(&url);
+    upsert_pr(
+        links,
+        LinkedPr {
+            status: facts.as_ref().map_or(PrStatus::Unknown, |f| f.status),
+            url,
+            linked_via: via,
+            facts,
+        },
+    );
+}
+
+fn upsert_pr(links: &mut NodeLinks, new: LinkedPr) {
+    match links.prs.iter_mut().find(|p| p.url == new.url) {
+        Some(old) => old.linked_via = old.linked_via.min(new.linked_via),
+        None => links.prs.push(new),
     }
 }
