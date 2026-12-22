@@ -12,9 +12,13 @@ crates/lambert-core/        The core library.
   src/editor.rs             FrontMatterText: lossless, key-at-a-time front-matter editor
   src/write.rs              Conflict-safe writes, prepend, create, all-or-none Changeset
   src/history.rs            HistoryLog: history.jsonl of tool writes
+  src/events/schema.rs      Event, EventType, EventRef
+  src/events/store.rs       EventStore: append-only session logs, compaction, lineage_chain
+  src/events/summarize.rs   SummaryStore, Summarizer trait, summarize_lineage
   src/clock.rs              Clock, SystemClock, FixedClock, Chicago date helpers
   src/config.rs             LambertSettings: what the host fills from its config
   tests/files.rs            The file-layer rules as tests, over synthetic fixtures
+  tests/events.rs           The event-store rules as tests
   tests/fixtures/files/     Synthetic node files
 ```
 
