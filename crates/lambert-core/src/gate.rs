@@ -11,7 +11,7 @@ use crate::schema::Node;
 /// The most files a task may touch. The limit is stated in four places: this
 /// constant, its test (`tests/gate.rs`), the PRD's definition of a task, and
 /// the framer prompt. Change all four together.
-pub const TASK_MAX_FILES: usize = 4;
+pub const TASK_MAX_FILES: usize = 2;
 
 /// The longest `done_when` a task may carry, in characters.
 const DONE_WHEN_MAX_CHARS: usize = 240;

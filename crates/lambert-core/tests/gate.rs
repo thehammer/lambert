@@ -1,5 +1,5 @@
 //! The trivial gate, stated as tests: a node is a task only when it has a
-//! committed approach, touches one to four files, has one short done-when, and
+//! committed approach, touches one or two files, has one short done-when, and
 //! has nothing left open.
 //!
 //! Nodes are built by parsing a valid task and then changing the one field
@@ -100,8 +100,8 @@ fn failed(report: &GateReport) -> Vec<&'static str> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_task_may_touch_at_most_four_files() {
-    assert_eq!(TASK_MAX_FILES, 4);
+fn a_task_may_touch_at_most_two_files() {
+    assert_eq!(TASK_MAX_FILES, 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -178,9 +178,9 @@ fn a_node_with_no_approach_and_a_two_line_done_when_and_blocked_on_the_operator_
 }
 
 #[test]
-fn a_node_with_five_touches_a_two_line_done_when_and_blocked_on_the_operator_fails_the_other_three_tests_too(
+fn a_node_with_three_touches_a_two_line_done_when_and_blocked_on_the_operator_fails_the_other_three_tests_too(
 ) {
-    let mut node = with_touches(5);
+    let mut node = with_touches(3);
     node.done_when = Some("first thing\nsecond thing".to_string());
     node.blocked_on = vec!["operator".to_string()];
     let report = check(&node, true);
@@ -196,14 +196,14 @@ fn a_node_with_five_touches_a_two_line_done_when_and_blocked_on_the_operator_fai
 }
 
 #[test]
-fn the_touches_failure_states_the_one_to_four_limit() {
-    let report = check(&with_touches(5), false);
+fn the_touches_failure_states_the_one_to_two_limit() {
+    let report = check(&with_touches(3), false);
     let d = detail(&report, "touches_count");
-    assert!(d.contains("1 to 4"), "detail was: {d}");
+    assert!(d.contains("1 to 2"), "detail was: {d}");
 
     let report = check(&with_touches(0), false);
     let d = detail(&report, "touches_count");
-    assert!(d.contains("1 to 4"), "detail was: {d}");
+    assert!(d.contains("1 to 2"), "detail was: {d}");
 }
 
 // ---------------------------------------------------------------------------
@@ -236,7 +236,7 @@ fn a_refusal_lists_every_failed_test_and_not_only_the_first() {
 
 #[test]
 fn a_refusal_lists_only_the_tests_that_failed() {
-    let refusal = check(&with_touches(5), false).refusal();
+    let refusal = check(&with_touches(3), false).refusal();
     let listed: Vec<&str> = refusal["failed"]
         .as_array()
         .unwrap()
@@ -301,8 +301,8 @@ fn a_task_that_touches_no_files_fails_touches_count() {
 }
 
 #[test]
-fn a_task_may_touch_one_to_four_files() {
-    for n in 1..=4 {
+fn a_task_may_touch_one_or_two_files() {
+    for n in 1..=2 {
         assert!(
             outcome(&check(&with_touches(n), false), "touches_count"),
             "{n} touches"
@@ -311,8 +311,8 @@ fn a_task_may_touch_one_to_four_files() {
 }
 
 #[test]
-fn a_task_that_touches_five_or_more_files_fails_touches_count() {
-    for n in [5, 6, 20] {
+fn a_task_that_touches_three_or_more_files_fails_touches_count() {
+    for n in [3, 4, 5, 20] {
         assert!(
             !outcome(&check(&with_touches(n), false), "touches_count"),
             "{n} touches"
