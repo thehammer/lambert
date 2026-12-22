@@ -13,7 +13,8 @@
 //! the scan of node files with its parse cache ([`scan`]) and the trivial gate
 //! a node must pass to be a task ([`gate`]), and the tree index with its
 //! structural problems, lookup and `framer_mode` inheritance ([`tree`]), and the
-//! conflict graph among a goal's children with its resolutions ([`conflicts`]).
+//! conflict graph among a goal's children with its resolutions ([`conflicts`]),
+//! and the edits a resolution makes, planned without touching disk ([`resolve`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
@@ -25,6 +26,7 @@ pub mod editor;
 pub mod events;
 pub mod gate;
 pub mod history;
+pub mod resolve;
 pub mod scan;
 pub mod schema;
 pub mod tree;
