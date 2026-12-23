@@ -21,7 +21,9 @@
 //! the JSON shapes of the board's list row, node answer and list envelope ([`render`]),
 //! the board's attention reasons, list filters and ordering ([`board`]),
 //! and the engine every tool operation goes through: the read view with its
-//! status write-back, and the one write flow ([`engine`]).
+//! status write-back, and the one write flow ([`engine`]),
+//! and the tool-operation core: error type, descriptors, write classification and
+//! dispatch of the 14 `lambert.*` tools ([`ops`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
@@ -36,6 +38,7 @@ pub mod events;
 pub mod gate;
 pub mod history;
 pub mod links;
+pub mod ops;
 pub mod render;
 pub mod resolve;
 pub mod runs;
