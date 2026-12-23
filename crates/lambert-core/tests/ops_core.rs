@@ -238,8 +238,6 @@ fn each_tool_family_answers_not_implemented_naming_the_slice_it_lands_with() {
         ("lambert.get", json!({"node_id": "demo"}), "L5d"),
         ("lambert.register", json!({"path": "x.md"}), "L5d"),
         ("lambert.conflicts", json!({"node_id": "demo"}), "L5d"),
-        ("lambert.lineage", json!({"node_id": "demo"}), "L5e"),
-        ("lambert.session_log", json!({"session_id": "s1"}), "L5e"),
         ("lambert.node_create", json!({}), "L6a"),
         ("lambert.node_update", json!({"node_id": "demo"}), "L6b"),
         ("lambert.node_link", json!({"node_id": "demo"}), "L6c"),

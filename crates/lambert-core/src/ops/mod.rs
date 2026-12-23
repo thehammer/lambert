@@ -18,6 +18,7 @@ mod descriptors;
 // ops: read (L5d)
 
 // ops: lineage (L5e)
+mod lineage;
 
 // ops: node_create (L6a)
 
@@ -173,7 +174,8 @@ pub fn call(
         }
 
         // ops: lineage (L5e)
-        "lambert.lineage" | "lambert.session_log" => Err(pending("L5e")),
+        "lambert.lineage" => lineage::lineage(engine, sources, args),
+        "lambert.session_log" => lineage::session_log(engine, args),
 
         // ops: node_create (L6a)
         "lambert.node_create" => Err(pending("L6a")),
