@@ -1,0 +1,288 @@
+//! The input schema of each of the 14 `lambert.*` tools.
+//!
+//! One function per tool, in [`NAMES`](super::NAMES) order. Every schema is a
+//! JSON Schema object with `additionalProperties: false`.
+
+use serde_json::{json, Value};
+
+use super::NAMES;
+
+/// A tool's name, description and input schema, as the host publishes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpDescriptor {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: Value,
+}
+
+/// The 14 descriptors, in [`NAMES`] order.
+pub fn descriptors() -> Vec<OpDescriptor> {
+    let all: [(&'static str, Value); 14] = [
+        (
+            "Lists nodes as board rows, filtered by status, grain, tag or priority. Closed nodes are hidden unless asked for.",
+            list(),
+        ),
+        (
+            "Returns one node with its computed status, links and children. Optionally includes ancestor context and the body.",
+            get(),
+        ),
+        (
+            "Creates a child node under a parent, or a root node at a path.",
+            node_create(),
+        ),
+        (
+            "Changes fields of a node. Status moves that the tree computes need a reason or force.",
+            node_update(),
+        ),
+        (
+            "Links a node to a Mother job, a pull request or a plan document.",
+            node_link(),
+        ),
+        (
+            "Removes a link between a node and a Mother job, a pull request or a plan document.",
+            node_unlink(),
+        ),
+        ("Registers an existing markdown file as a node.", register()),
+        (
+            "Proposes, applies or undoes the backfill of nodes from existing plans. Without apply or undo it only proposes.",
+            backfill(),
+        ),
+        (
+            "Frames a node into children with the host's framer. Runs asynchronously.",
+            frame(),
+        ),
+        (
+            "Shows the conflicts among a goal's children: shared files, interfaces and semantic overlaps.",
+            conflicts(),
+        ),
+        (
+            "Resolves a conflict between two nodes by ordering, merging, a resolution node, acceptance or a recorded semantic note.",
+            resolve(),
+        ),
+        (
+            "Returns the session lineage of a node: its sessions and summaries, optionally expanded.",
+            lineage(),
+        ),
+        (
+            "Returns events from one session's log, optionally filtered by type and starting at an index.",
+            session_log(),
+        ),
+        (
+            "Summarizes a node's lineage up to an event. Runs asynchronously.",
+            summarize_lineage(),
+        ),
+    ];
+    NAMES
+        .iter()
+        .zip(all)
+        .map(|(name, (description, input_schema))| OpDescriptor {
+            name,
+            description,
+            input_schema,
+        })
+        .collect()
+}
+
+fn object(properties: Value, required: &[&str]) -> Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+fn one_or_many_strings() -> Value {
+    json!({ "anyOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } },
+    ] })
+}
+
+fn depth() -> Value {
+    json!({ "anyOf": [
+        { "type": "integer", "minimum": 0 },
+        { "const": "all" },
+    ] })
+}
+
+fn list() -> Value {
+    object(
+        json!({
+            "status": one_or_many_strings(),
+            "grain": { "type": "string" },
+            "tag": { "type": "string" },
+            "priority": one_or_many_strings(),
+            "blocked_on_operator": { "type": "boolean" },
+            "include_closed": { "type": "boolean" },
+            "depth": depth(),
+            "flat": { "type": "boolean" },
+        }),
+        &[],
+    )
+}
+
+fn get() -> Value {
+    object(
+        json!({
+            "node_id": { "type": "string" },
+            "include_context": { "type": "boolean" },
+            "include_body": { "type": "boolean" },
+            "depth": depth(),
+        }),
+        &["node_id"],
+    )
+}
+
+fn node_create() -> Value {
+    object(
+        json!({
+            // Child node.
+            "parent_id": { "type": "string" },
+            "node_id": { "type": "string" },
+            "title": { "type": "string" },
+            "grain": { "type": "string" },
+            "body": { "type": "string" },
+            "approach": { "type": "string" },
+            "done_when": { "type": "string" },
+            "after": { "type": "array", "items": { "type": "string" } },
+            "framer_mode": { "type": "string" },
+            "blocked_on": { "type": "string" },
+            "blocked_reason": { "type": "string" },
+            // Root node.
+            "path": { "type": "string" },
+            "status": { "type": "string" },
+            "priority": { "type": "string" },
+            "tags": { "type": "array", "items": { "type": "string" } },
+        }),
+        &[],
+    )
+}
+
+fn node_update() -> Value {
+    object(
+        json!({
+            "node_id": { "type": "string" },
+            "title": { "type": "string" },
+            "grain": { "type": "string" },
+            "status": { "type": "string" },
+            "after": { "type": "array", "items": { "type": "string" } },
+            "blocked_on": { "type": ["string", "null"] },
+            "blocked_reason": { "type": ["string", "null"] },
+            "approach": { "type": "string" },
+            "done_when": { "type": "string" },
+            "framer_mode": { "type": "string" },
+            "superseded_by": { "type": ["string", "null"] },
+            "priority": { "type": "string" },
+            "tags": { "type": "array", "items": { "type": "string" } },
+            "reason": { "type": "string" },
+            "force": { "type": "boolean" },
+            "requirements_revised": { "type": "boolean" },
+        }),
+        &["node_id"],
+    )
+}
+
+fn link_properties() -> Value {
+    json!({
+        "node_id": { "type": "string" },
+        "mother_job": { "type": "string" },
+        "pr": { "type": "string" },
+        "plan_doc": { "type": "string" },
+    })
+}
+
+fn node_link() -> Value {
+    object(link_properties(), &["node_id"])
+}
+
+fn node_unlink() -> Value {
+    object(link_properties(), &["node_id"])
+}
+
+fn register() -> Value {
+    object(json!({ "path": { "type": "string" } }), &["path"])
+}
+
+fn backfill() -> Value {
+    object(
+        json!({
+            "apply": { "type": "boolean" },
+            "overrides": { "type": "object" },
+            "undo": { "type": "boolean" },
+            "open_phrases": { "type": "array", "items": { "type": "string" } },
+        }),
+        &[],
+    )
+}
+
+fn frame() -> Value {
+    object(
+        json!({
+            "node_id": { "type": "string" },
+            "depth": { "type": "integer", "minimum": 0 },
+            "apply": { "type": "boolean" },
+            "apply_immediately": { "type": "boolean" },
+        }),
+        &["node_id"],
+    )
+}
+
+fn conflicts() -> Value {
+    object(json!({ "node_id": { "type": "string" } }), &["node_id"])
+}
+
+fn resolve() -> Value {
+    object(
+        json!({
+            "node_id": { "type": "string" },
+            "between": { "type": "array", "items": { "type": "string" } },
+            "kind": { "type": "string" },
+            "conflict": { "type": "string" },
+            "first": { "type": "string" },
+            "reason": { "type": "string" },
+            "detail": { "type": "string" },
+            "new_node": { "type": "object" },
+        }),
+        &["node_id"],
+    )
+}
+
+fn lineage() -> Value {
+    object(
+        json!({
+            "node_id": { "type": "string" },
+            "expand": { "type": "boolean" },
+        }),
+        &["node_id"],
+    )
+}
+
+fn session_log() -> Value {
+    object(
+        json!({
+            "session_id": { "type": "string" },
+            "event_types": { "type": "array", "items": { "type": "string" } },
+            "from_index": { "type": "integer", "minimum": 0 },
+        }),
+        &["session_id"],
+    )
+}
+
+fn summarize_lineage() -> Value {
+    object(
+        json!({
+            "node_id": { "type": "string" },
+            "through_event": {
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string" },
+                    "event_index": { "type": "integer", "minimum": 0 },
+                },
+                "required": ["session_id", "event_index"],
+                "additionalProperties": false,
+            },
+        }),
+        &["node_id"],
+    )
+}
