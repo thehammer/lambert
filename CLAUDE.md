@@ -24,6 +24,7 @@ crates/lambert-core/        The core library.
   src/links.rs              link_all: derived job/PR links per node with linked_via
   src/status.rs             compute: task/goal status, progress, first-try, activity; sync_plan; Reason, FrameRunView
   src/render.rs             row_json, node_json, list_json: the board's JSON shapes over computed inputs
+  src/runs.rs               RunRecord, RunStore: frame-run records, one JSON file per run; latest, overlap, fail_leftovers
   src/board.rs              attention (the ten Reasons), Filters/Depth/matches, order (the board's urgency order)
   src/clock.rs              Clock, SystemClock, FixedClock, Chicago date helpers
   src/config.rs             LambertSettings: what the host fills from its config
@@ -33,6 +34,7 @@ crates/lambert-core/        The core library.
   tests/links.rs, tests/common/mod.rs  The link rules as tests; FakeSources helper
   tests/status.rs           The status, roll-up, progress, first-try, activity and sync rules as tests
   tests/render.rs           The row, node-answer and list-envelope shapes as tests
+  tests/runs.rs             The run-store rules as tests
   tests/board.rs            The attention, filter and ordering rules as tests
   tests/fixtures/files/     Synthetic node files
   tests/fixtures/board/     Synthetic lambert root with a framed tree and plan files

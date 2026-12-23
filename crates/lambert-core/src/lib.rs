@@ -35,6 +35,7 @@ pub mod history;
 pub mod links;
 pub mod render;
 pub mod resolve;
+pub mod runs;
 pub mod scan;
 pub mod schema;
 pub mod sources;
