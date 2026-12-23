@@ -32,7 +32,7 @@ use crate::runs::RunStore;
 use crate::scan::{Repository, Snapshot, Unregistered};
 use crate::schema::{Grain, Status};
 use crate::sources::{LinkSources, PrStatus};
-use crate::status::{compute, latest_job, sync_plan, Computed, FrameRunView, Reason};
+use crate::status::{compute, latest_job, sync_plan, Computed, FrameRunView, Reason, SyncPlan};
 use crate::tree::Tree;
 use crate::write::{apply_changeset, rewrite_front_matter, Changeset, FileOp, KeyEdit, WriteError};
 
@@ -90,6 +90,10 @@ type LineageIndex = HashMap<String, HashSet<u64>>;
 /// The composition of the stores over one lambert root. `Send + Sync`: reads
 /// may run concurrently; one internal lock serialises write flows and status
 /// write-back.
+///
+/// Open **one engine per state directory**: the engine keeps its memory of
+/// computed statuses in memory and only writes it out, so two engines on one
+/// state directory would each act on a stale copy.
 pub struct Engine {
     config: EngineConfig,
     repo: Repository,
@@ -97,10 +101,27 @@ pub struct Engine {
     events: EventStore,
     summaries: SummaryStore,
     runs: RunStore,
-    /// What the event store's compaction must keep, refreshed by every view.
+    /// What the event store's compaction must keep, refreshed under the lock
+    /// from the newest tree.
     lineage: Arc<RwLock<LineageIndex>>,
-    /// The last computed status of every node. Its lock is the write lock.
-    last_status: Mutex<HashMap<String, Status>>,
+    /// Status write-back state. Its lock is the write lock.
+    sync: Mutex<SyncState>,
+}
+
+/// What status write-back remembers between calls.
+#[derive(Default)]
+struct SyncState {
+    /// The last computed status of every node, as in `derived-status.json`.
+    last: HashMap<String, Status>,
+    /// Node id → the file status a write was planned against when it met a
+    /// concurrent edit. At the retry, a file whose status moved since was
+    /// declared by hand and is left alone.
+    conflicted: HashMap<String, Status>,
+    /// Bumped whenever the files or `last` change under the lock, so a read
+    /// that computed before such a change computes again.
+    generation: u64,
+    /// `last` holds changes `derived-status.json` does not.
+    unsaved: bool,
 }
 
 /// The outcome of status write-back.
@@ -108,8 +129,13 @@ pub struct Engine {
 struct WriteBack {
     /// Whether any file was rewritten.
     any: bool,
-    /// Nodes whose write was skipped.
-    skipped: HashSet<String>,
+    /// Nodes whose write did not happen and is to be tried again: they keep
+    /// their remembered status.
+    retry: HashSet<String>,
+    /// Retries that met a concurrent edit, with the file status seen.
+    conflicted: HashMap<String, Status>,
+    /// A history append failed after its file was written; write-back stopped.
+    error: Option<EngineError>,
 }
 
 /// What a view has before status write-back.
@@ -123,7 +149,9 @@ struct Computation {
 
 impl Engine {
     /// Open the stores under `config.state_dir`, creating it if needed. A
-    /// missing or unreadable `derived-status.json` starts empty.
+    /// missing or unreadable `derived-status.json` starts empty. Scans the
+    /// root once, so the event store knows which lineage events to keep
+    /// before the first view.
     pub fn open(config: EngineConfig) -> Result<Engine, EngineError> {
         let state = &config.state_dir;
         let history = HistoryLog::open(state)?;
@@ -137,16 +165,21 @@ impl Engine {
                 .cloned()
                 .unwrap_or_default()
         });
-        Ok(Engine {
+        let engine = Engine {
             repo: Repository::new(config.root.clone()),
             history,
             events: EventStore::open(state.join("events")).with_keep(keep),
             summaries: SummaryStore::open(state.join("summaries")),
             runs: RunStore::open(state.join("runs")),
             lineage,
-            last_status: Mutex::new(load_last_status(&state.join(DERIVED_STATUS_FILE))),
+            sync: Mutex::new(SyncState {
+                last: load_last_status(&state.join(DERIVED_STATUS_FILE)),
+                ..SyncState::default()
+            }),
             config,
-        })
+        };
+        engine.refresh_lineage(&Tree::build(&engine.repo.scan()));
+        Ok(engine)
     }
 
     pub fn root(&self) -> &Path {
@@ -192,7 +225,12 @@ impl Engine {
     /// statuses that changed, and work out attention.
     ///
     /// A status write that finds its file changed since the scan is skipped
-    /// (the hand edit wins) and tried again at the next call.
+    /// (the hand edit wins) and tried again at the next call, unless the edit
+    /// changed the status itself: that is a declaration, left alone.
+    ///
+    /// An error here means the engine's own state (`history.jsonl`,
+    /// `derived-status.json`, the event store) could not be read or written;
+    /// no hand edit is lost because of it.
     pub fn read_view(&self, sources: &dyn LinkSources) -> Result<View, EngineError> {
         self.read_view_with_seam(sources, &mut |_| {})
     }
@@ -206,9 +244,14 @@ impl Engine {
         sources: &dyn LinkSources,
         before_sync_write: &mut dyn FnMut(&Path),
     ) -> Result<View, EngineError> {
-        let computation = self.compute(sources);
-        let mut last = self.lock();
-        self.finish(computation, &mut last, before_sync_write)
+        let started = self.lock().generation;
+        let mut computation = self.compute(sources);
+        let mut state = self.lock();
+        if state.generation != started {
+            // Another call wrote meanwhile; this computation is stale.
+            computation = self.compute(sources);
+        }
+        self.finish(computation, &mut state, before_sync_write)
     }
 
     /// The one write flow. Under the write lock: a fresh view, `f`'s changeset
@@ -217,7 +260,8 @@ impl Engine {
     ///
     /// A target that changed since the view, or a file to create that exists,
     /// is [`EngineError::WriteConflict`] and nothing is written. An empty
-    /// changeset writes nothing and appends no history.
+    /// changeset writes nothing and appends no history. An [`EngineError::Io`]
+    /// after the changeset was applied says so in its text.
     ///
     /// `f` runs under the write lock, so it must not call back into this
     /// engine's `read_view` or `write`.
@@ -226,8 +270,8 @@ impl Engine {
         E: From<EngineError>,
         F: FnOnce(&View) -> Result<(Changeset, Vec<HistoryEntry>), E>,
     {
-        let mut last = self.lock();
-        let before = self.view_locked(sources, &mut last)?;
+        let mut state = self.lock();
+        let before = self.view_locked(sources, &mut state)?;
         let (changeset, entries) = f(&before)?;
         if changeset.ops.is_empty() {
             return Ok(before);
@@ -238,32 +282,37 @@ impl Engine {
             }
             other => EngineError::Io(other.to_string()),
         })?;
+        state.generation += 1;
+        let applied = |what: &str, e: &dyn fmt::Display| {
+            EngineError::Io(format!("the write was applied, but {what}: {e}"))
+        };
         for entry in &entries {
-            self.history.append(entry).map_err(EngineError::from)?;
+            self.history
+                .append(entry)
+                .map_err(|e| applied("its history could not be recorded", &e))?;
         }
-        Ok(self.view_locked(sources, &mut last)?)
+        Ok(self
+            .view_locked(sources, &mut state)
+            .map_err(|e| applied("the view after it failed", &e))?)
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Status>> {
-        self.last_status
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, SyncState> {
+        self.sync.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn view_locked(
         &self,
         sources: &dyn LinkSources,
-        last: &mut HashMap<String, Status>,
+        state: &mut SyncState,
     ) -> Result<View, EngineError> {
         let computation = self.compute(sources);
-        self.finish(computation, last, &mut |_| {})
+        self.finish(computation, state, &mut |_| {})
     }
 
     /// Everything up to the sync plan; needs no lock.
     fn compute(&self, sources: &dyn LinkSources) -> Computation {
         let snapshot = self.repo.scan();
         let tree = Tree::build(&snapshot);
-        self.refresh_lineage(&tree);
         let links = link_all(&tree, sources, self.root());
         let runs = self.runs.views();
         let computed = compute(&tree, &links, &runs);
@@ -280,7 +329,7 @@ impl Engine {
     fn finish(
         &self,
         c: Computation,
-        last: &mut HashMap<String, Status>,
+        state: &mut SyncState,
         before_sync_write: &mut dyn FnMut(&Path),
     ) -> Result<View, EngineError> {
         let Computation {
@@ -291,11 +340,23 @@ impl Engine {
             runs,
         } = c;
         let now = self.clock().now();
-        let mut sync = sync_plan(&tree, &computed, last);
+        let mut sync = sync_plan(&tree, &computed, &state.last);
 
-        let written =
-            self.write_back_statuses(&tree, &links, &sync.writes, now, before_sync_write)?;
-        self.remember_statuses(std::mem::take(&mut sync.new_last), &written.skipped, last)?;
+        let conflicted = std::mem::take(&mut state.conflicted);
+        let written = self.write_back_statuses(
+            &tree,
+            &links,
+            &mut sync,
+            &conflicted,
+            now,
+            before_sync_write,
+        );
+        let next = std::mem::take(&mut sync.new_last);
+        self.remember_statuses(next, &written, state);
+        if let Some(e) = written.error {
+            return Err(e);
+        }
+        self.save_statuses(state)?;
 
         if written.any {
             // Only the written files have a new (mtime, len); the scan cache
@@ -303,6 +364,7 @@ impl Engine {
             snapshot = self.repo.scan();
             tree = Tree::build(&snapshot);
         }
+        self.refresh_lineage(&tree);
 
         let epochs = self.epochs(&tree)?;
         let attention = attention(&tree, &computed, &links, &runs, &sync, &epochs, now);
@@ -317,59 +379,97 @@ impl Engine {
         })
     }
 
-    /// Write each planned status into its file and log it. A file that
-    /// changed since the scan (a hand edit) or cannot be written is left alone
-    /// and reported as skipped, to be tried again at the next call.
+    /// Write each planned status into its file and log it.
+    ///
+    /// - A retry whose file status moved since the conflict was declared by
+    ///   hand: not written, and in drift.
+    /// - A file that changed since the scan, or cannot be written, is left
+    ///   alone and retried at the next call.
+    /// - A failed history append stops write-back; the rest are retried.
     fn write_back_statuses(
         &self,
         tree: &Tree,
         links: &Links,
-        writes: &[(String, Status)],
+        sync: &mut SyncPlan,
+        conflicted: &HashMap<String, Status>,
         now: DateTime<Utc>,
         before_sync_write: &mut dyn FnMut(&Path),
-    ) -> Result<WriteBack, EngineError> {
+    ) -> WriteBack {
         let mut result = WriteBack::default();
-        for (id, to) in writes {
+        for (id, to) in &sync.writes {
+            if result.error.is_some() {
+                result.retry.insert(id.clone());
+                continue;
+            }
             let file = tree.node(id).expect("sync writes name tree nodes");
+            let from = file.node.status;
+            if conflicted.get(id).is_some_and(|seen| *seen != from) {
+                sync.drift.insert(id.clone());
+                continue;
+            }
             before_sync_write(&file.path);
             let value = YamlOut::str(status_str(*to));
-            if rewrite_front_matter(&file.path, &file.sha256, |fm| fm.set("status", &value))
-                .is_err()
-            {
-                result.skipped.insert(id.clone());
-                continue;
+            match rewrite_front_matter(&file.path, &file.sha256, |fm| fm.set("status", &value)) {
+                Ok(_) => {}
+                Err(e) => {
+                    if matches!(e, WriteError::Conflict { .. }) {
+                        result.conflicted.insert(id.clone(), from);
+                    }
+                    result.retry.insert(id.clone());
+                    continue;
+                }
             }
             result.any = true;
             let change = format!(
                 "status {} → {} (follows {})",
-                status_str(file.node.status),
+                status_str(from),
                 status_str(*to),
                 follows(tree, links, id)
             );
-            self.history
-                .append(&HistoryEntry::new(now, id.as_str(), SYNC_WRITER, change))?;
+            let entry = HistoryEntry::new(now, id.as_str(), SYNC_WRITER, change);
+            if let Err(e) = self.history.append(&entry) {
+                result.error = Some(EngineError::Io(format!(
+                    "{} was written but its history could not be recorded: {e}",
+                    file.path.display()
+                )));
+            }
         }
-        Ok(result)
+        result
     }
 
-    /// Persist the plan's `new_last` as the engine's memory of statuses. A
-    /// skipped node keeps what was remembered before, so the change that
-    /// could not be written is still a change at the next call.
+    /// Take the plan's `new_last` as the memory of statuses. A node to retry
+    /// keeps what was remembered before, so its change is still a change at
+    /// the next call.
     fn remember_statuses(
         &self,
         mut next: HashMap<String, Status>,
-        skipped: &HashSet<String>,
-        last: &mut HashMap<String, Status>,
-    ) -> Result<(), EngineError> {
-        for id in skipped {
-            match last.get(id) {
+        written: &WriteBack,
+        state: &mut SyncState,
+    ) {
+        for id in &written.retry {
+            match state.last.get(id) {
                 Some(prev) => next.insert(id.clone(), *prev),
                 None => next.remove(id),
             };
         }
-        if next != *last {
-            save_last_status(&self.state_dir().join(DERIVED_STATUS_FILE), &next)?;
-            *last = next;
+        state.conflicted = written.conflicted.clone();
+        if written.any {
+            state.generation += 1;
+        }
+        if next != state.last {
+            state.last = next;
+            state.unsaved = true;
+            state.generation += 1;
+        }
+    }
+
+    /// Write `derived-status.json` if the memory has changes it lacks. The
+    /// memory itself has already moved on, so a failed save loses no hand
+    /// edit; it is tried again at the next call.
+    fn save_statuses(&self, state: &mut SyncState) -> Result<(), EngineError> {
+        if state.unsaved {
+            save_last_status(&self.state_dir().join(DERIVED_STATUS_FILE), &state.last)?;
+            state.unsaved = false;
         }
         Ok(())
     }

@@ -6,7 +6,9 @@
 //! tasks `demo.server.api` and `demo.server.store`, tasks `demo.client`,
 //! `demo.docs` and `demo.plain`, and the childless goal `demo.empty`) into a
 //! temp dir and open an engine on it, with a second temp dir as the state dir.
-//! Every task in that fixture is `ready`.
+//! Every task in that fixture is `ready` on file, but its tasks all touch
+//! one file, so siblings conflict and compute as `blocked` until `untangle`
+//! gives each its own.
 //!
 //! Facts the tests lean on:
 //!
@@ -23,7 +25,8 @@ mod common;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
@@ -36,7 +39,7 @@ use lambert_core::events::schema::EventType;
 use lambert_core::history::HistoryEntry;
 use lambert_core::scan::{Repository, UnregisteredReason};
 use lambert_core::schema::{Priority, Status};
-use lambert_core::sources::{JobState, PrStatus};
+use lambert_core::sources::{DocPrint, JobFacts, JobState, LinkSources, PrFacts, PrStatus};
 use lambert_core::status::Reason;
 use lambert_core::write::{Changeset, FileOp, KeyEdit};
 use tempfile::TempDir;
@@ -1222,4 +1225,159 @@ fn a_root_with_a_lineage_node_reports_its_current_epoch() {
 
     assert!(view.unregistered().is_empty());
     assert_eq!(view.epochs().get("demo").copied(), Some(2));
+}
+
+// ---------------------------------------------------------------------------
+// Edge cases: concurrency and the engine's own state failing
+// ---------------------------------------------------------------------------
+
+/// Sources whose first `jobs()` call (just after the scan) waits until
+/// released, so another call can run in between.
+struct Paused {
+    inner: FakeSources,
+    entered: Barrier,
+    release: Barrier,
+    paused: AtomicBool,
+}
+
+impl Paused {
+    fn new(inner: FakeSources) -> Paused {
+        Paused {
+            inner,
+            entered: Barrier::new(2),
+            release: Barrier::new(2),
+            paused: AtomicBool::new(false),
+        }
+    }
+}
+
+impl LinkSources for Paused {
+    fn jobs(&self) -> &[JobFacts] {
+        if !self.paused.swap(true, Ordering::SeqCst) {
+            self.entered.wait();
+            self.release.wait();
+        }
+        self.inner.jobs()
+    }
+
+    fn doc_print(&self, path: &Path) -> Option<DocPrint> {
+        self.inner.doc_print(path)
+    }
+
+    fn canonical_pr(&self, raw: &str) -> Option<String> {
+        self.inner.canonical_pr(raw)
+    }
+
+    fn pr(&self, canonical_url: &str) -> Option<PrFacts> {
+        self.inner.pr(canonical_url)
+    }
+}
+
+#[test]
+fn a_read_that_computed_before_another_call_wrote_leaves_the_remembered_status_matching_the_file() {
+    let rig = Rig::board();
+    untangle(&rig);
+    rig.view(&FakeSources::new());
+    let path = rig.child("demo.client");
+
+    // The paused reader scans while the file says `ready`; another call then
+    // writes `in-progress` before the paused reader takes the lock.
+    let stale = Paused::new(FakeSources::new());
+    std::thread::scope(|s| {
+        let reader = s.spawn(|| rig.engine.read_view(&stale).map(|_| ()));
+        stale.entered.wait();
+        rig.view(&queued_job_on_client());
+        assert_eq!(file_status(&path), "in-progress");
+        stale.release.wait();
+        reader.join().unwrap().expect("the paused read succeeds");
+    });
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(rig.state.path().join("derived-status.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved["demo.client"].as_str(),
+        Some(file_status(&path).as_str()),
+        "the memory and the file agree, so a later hand edit is judged against the truth"
+    );
+
+    // From an agreeing state, a hand edit against an unchanged computed
+    // status is kept.
+    rig.view(&queued_job_on_client());
+    replace_in(&path, "status: in-progress", "status: blocked");
+    let view = rig.view(&queued_job_on_client());
+    assert_eq!(file_status(&path), "blocked");
+    assert!(reasons(&view, "demo.client").contains(&Reason::StatusDrift));
+}
+
+#[test]
+fn a_concurrent_hand_edit_of_the_status_itself_is_a_declaration_and_is_not_overwritten() {
+    let rig = Rig::board();
+    untangle(&rig);
+    rig.view(&FakeSources::new());
+    let path = rig.child("demo.client");
+
+    rig.engine
+        .read_view_with_seam(&queued_job_on_client(), &mut |p: &Path| {
+            if file_name(p) == "demo.client.md" {
+                replace_in(p, "status: ready", "status: blocked");
+            }
+        })
+        .unwrap();
+    let view = rig.view(&queued_job_on_client());
+    let again = rig.view(&queued_job_on_client());
+
+    assert_eq!(file_status(&path), "blocked");
+    assert!(rig.lambert_history_of("demo.client").is_empty());
+    assert!(reasons(&view, "demo.client").contains(&Reason::StatusDrift));
+    assert!(reasons(&again, "demo.client").contains(&Reason::StatusDrift));
+}
+
+#[test]
+fn when_the_derived_status_file_cannot_be_saved_the_read_fails_but_no_hand_edit_is_overwritten() {
+    let rig = Rig::board();
+    untangle(&rig);
+    rig.view(&FakeSources::new());
+    let saved = rig.state.path().join("derived-status.json");
+    fs::remove_file(&saved).unwrap();
+    fs::create_dir(&saved).unwrap();
+    fs::write(saved.join("occupied"), b"x").unwrap();
+    let path = rig.child("demo.client");
+
+    let first = rig.engine.read_view(&queued_job_on_client());
+    assert!(matches!(first, Err(EngineError::Io(_))));
+    assert_eq!(file_status(&path), "in-progress");
+
+    replace_in(&path, "status: in-progress", "status: blocked");
+    let _ = rig.engine.read_view(&queued_job_on_client());
+    let _ = rig.engine.read_view(&queued_job_on_client());
+
+    assert_eq!(file_status(&path), "blocked");
+    assert_eq!(rig.lambert_history_of("demo.client").len(), 1);
+}
+
+#[test]
+fn a_write_whose_history_cannot_be_recorded_says_the_write_was_applied() {
+    let rig = Rig::board();
+    let sources = FakeSources::new();
+    let docs = rig.child("demo.docs");
+    let log = rig.engine.history().path().to_path_buf();
+    let _ = fs::remove_file(&log);
+    fs::create_dir(&log).unwrap();
+
+    let result = rig.engine.write::<EngineError, _>(&sources, |v| {
+        let cs = Changeset {
+            ops: vec![edit_op(v, "demo.docs", set_done_when_revised())],
+        };
+        Ok((cs, vec![entry("demo.docs", "tester", "done_when revised")]))
+    });
+
+    match result {
+        Err(EngineError::Io(detail)) => assert!(detail.contains("applied"), "{detail}"),
+        Err(other) => panic!("expected Io, got {other}"),
+        Ok(_) => panic!("expected the history failure"),
+    }
+    assert!(fs::read_to_string(&docs)
+        .unwrap()
+        .contains("done_when: Revised"));
 }
