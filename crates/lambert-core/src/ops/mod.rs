@@ -16,6 +16,7 @@ use crate::tree::Lookup;
 mod descriptors;
 
 // ops: read (L5d)
+mod read;
 
 // ops: lineage (L5e)
 mod lineage;
@@ -169,9 +170,10 @@ pub fn call(
 
     match name {
         // ops: read (L5d)
-        "lambert.list" | "lambert.get" | "lambert.register" | "lambert.conflicts" => {
-            Err(pending("L5d"))
-        }
+        "lambert.list" => read::list(engine, sources, args),
+        "lambert.get" => read::get(engine, sources, args),
+        "lambert.register" => read::register(engine, sources, args),
+        "lambert.conflicts" => read::conflicts_of(engine, sources, args),
 
         // ops: lineage (L5e)
         "lambert.lineage" => lineage::lineage(engine, sources, args),
