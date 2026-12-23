@@ -133,10 +133,12 @@ fn answer(
         .recent(id, HISTORY_SHOWN)
         .map_err(io_error)?;
     let run = engine.runs().latest_for(id);
+    // No path down the tree is longer than the subtree is large, so a deeper
+    // ask changes nothing in a tree, and a parent loop cannot run away.
+    let reach = view.tree().descendants(id).len() + 1;
     let depth = match depth {
-        Depth::N(n) => n as usize,
-        // No path down the tree is longer than the subtree is large.
-        Depth::All => view.tree().descendants(id).len(),
+        Depth::N(n) => (n as usize).min(reach),
+        Depth::All => reach,
     };
 
     let mut out = render::node_json(NodeJsonInput {

@@ -929,6 +929,28 @@ fn get_with_depth_all_nests_the_whole_subtree() {
 }
 
 #[test]
+fn a_parent_loop_cannot_run_get_or_list_away_however_deep_they_are_asked_to_go() {
+    let rig = Rig::empty();
+    rig.put_root("lp", &root_text("lp", "framing", ""));
+    rig.put_node("lp.a", &front("lp.a", "goal", "framing", Some("lp.b"), ""));
+    rig.put_node("lp.b", &front("lp.b", "goal", "framing", Some("lp.a"), ""));
+
+    let got = rig.ok(
+        "lambert.get",
+        json!({ "node_id": "lp.a", "depth": 4_000_000_000_u64 }),
+    );
+    assert_eq!(ids(&got["children"]), ["lp.b"]);
+    rig.ok("lambert.get", json!({ "node_id": "lp.a", "depth": "all" }));
+
+    let listed = rig.list(json!({ "depth": "all" }));
+    let all = ids(&listed["nodes"]);
+    assert!(
+        all.iter().any(|id| id == "lp.a"),
+        "the looped nodes stay on the board"
+    );
+}
+
+#[test]
 fn get_lists_the_nodes_last_twenty_history_entries_newest_first() {
     let rig = Rig::board();
     for i in 0..25 {
