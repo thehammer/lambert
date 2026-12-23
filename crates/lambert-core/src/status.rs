@@ -363,7 +363,7 @@ impl Statuses<'_> {
     /// The latest linked job by `created_at` that is neither cancelled nor
     /// unknown.
     fn deciding_job(&self, id: &str) -> Option<&LinkedJob> {
-        deciding_jobs(self.links, id).max_by_key(|j| created_at(j))
+        latest_job(self.links, id)
     }
 
     fn job_status(&self, id: &str, job: &LinkedJob) -> (Status, Vec<String>) {
@@ -411,6 +411,12 @@ fn waits_on_operator(node: &Node) -> bool {
     node.blocked_on
         .iter()
         .any(|b| b == "operator" || b.starts_with("question:"))
+}
+
+/// The latest linked job by `created_at` that is neither cancelled nor
+/// unknown: the one that decides a task's status.
+pub(crate) fn latest_job<'a>(links: &'a Links, id: &str) -> Option<&'a LinkedJob> {
+    deciding_jobs(links, id).max_by_key(|j| created_at(j))
 }
 
 /// Linked jobs that are neither cancelled nor unknown to the host.
