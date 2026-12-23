@@ -103,6 +103,15 @@ pub struct Engine {
     last_status: Mutex<HashMap<String, Status>>,
 }
 
+/// The outcome of status write-back.
+#[derive(Default)]
+struct WriteBack {
+    /// Whether any file was rewritten.
+    any: bool,
+    /// Nodes whose write was skipped.
+    skipped: HashSet<String>,
+}
+
 /// What a view has before status write-back.
 struct Computation {
     snapshot: Snapshot,
@@ -284,49 +293,11 @@ impl Engine {
         let now = self.clock().now();
         let mut sync = sync_plan(&tree, &computed, last);
 
-        let mut skipped: HashSet<String> = HashSet::new();
-        let mut wrote = false;
-        for (id, to) in &sync.writes {
-            let file = tree.node(id).expect("sync writes name tree nodes");
-            before_sync_write(&file.path);
-            let value = YamlOut::str(status_str(*to));
-            match rewrite_front_matter(&file.path, &file.sha256, |fm| fm.set("status", &value)) {
-                Ok(_) => {
-                    wrote = true;
-                    let change = format!(
-                        "status {} → {} (follows {})",
-                        status_str(file.node.status),
-                        status_str(*to),
-                        follows(&tree, &links, id)
-                    );
-                    self.history.append(&HistoryEntry::new(
-                        now,
-                        id.as_str(),
-                        SYNC_WRITER,
-                        change,
-                    ))?;
-                }
-                // Changed since the scan (a hand edit) or unwritable: leave it,
-                // and try again at the next call.
-                Err(_) => {
-                    skipped.insert(id.clone());
-                }
-            }
-        }
+        let written =
+            self.write_back_statuses(&tree, &links, &sync.writes, now, before_sync_write)?;
+        self.remember_statuses(std::mem::take(&mut sync.new_last), &written.skipped, last)?;
 
-        let mut next = std::mem::take(&mut sync.new_last);
-        for id in &skipped {
-            match last.get(id) {
-                Some(prev) => next.insert(id.clone(), *prev),
-                None => next.remove(id),
-            };
-        }
-        if next != *last {
-            save_last_status(&self.state_dir().join(DERIVED_STATUS_FILE), &next)?;
-            *last = next;
-        }
-
-        if wrote {
+        if written.any {
             // Only the written files have a new (mtime, len); the scan cache
             // re-parses just those.
             snapshot = self.repo.scan();
@@ -344,6 +315,63 @@ impl Engine {
             epochs,
             as_of: now,
         })
+    }
+
+    /// Write each planned status into its file and log it. A file that
+    /// changed since the scan (a hand edit) or cannot be written is left alone
+    /// and reported as skipped, to be tried again at the next call.
+    fn write_back_statuses(
+        &self,
+        tree: &Tree,
+        links: &Links,
+        writes: &[(String, Status)],
+        now: DateTime<Utc>,
+        before_sync_write: &mut dyn FnMut(&Path),
+    ) -> Result<WriteBack, EngineError> {
+        let mut result = WriteBack::default();
+        for (id, to) in writes {
+            let file = tree.node(id).expect("sync writes name tree nodes");
+            before_sync_write(&file.path);
+            let value = YamlOut::str(status_str(*to));
+            if rewrite_front_matter(&file.path, &file.sha256, |fm| fm.set("status", &value))
+                .is_err()
+            {
+                result.skipped.insert(id.clone());
+                continue;
+            }
+            result.any = true;
+            let change = format!(
+                "status {} → {} (follows {})",
+                status_str(file.node.status),
+                status_str(*to),
+                follows(tree, links, id)
+            );
+            self.history
+                .append(&HistoryEntry::new(now, id.as_str(), SYNC_WRITER, change))?;
+        }
+        Ok(result)
+    }
+
+    /// Persist the plan's `new_last` as the engine's memory of statuses. A
+    /// skipped node keeps what was remembered before, so the change that
+    /// could not be written is still a change at the next call.
+    fn remember_statuses(
+        &self,
+        mut next: HashMap<String, Status>,
+        skipped: &HashSet<String>,
+        last: &mut HashMap<String, Status>,
+    ) -> Result<(), EngineError> {
+        for id in skipped {
+            match last.get(id) {
+                Some(prev) => next.insert(id.clone(), *prev),
+                None => next.remove(id),
+            };
+        }
+        if next != *last {
+            save_last_status(&self.state_dir().join(DERIVED_STATUS_FILE), &next)?;
+            *last = next;
+        }
+        Ok(())
     }
 
     /// Tell the event store which lineage indexes the tree still points at.
@@ -496,10 +524,12 @@ impl View {
 /// children.
 fn follows(tree: &Tree, links: &Links, id: &str) -> String {
     let is_goal = tree.node(id).is_some_and(|f| f.node.grain == Grain::Goal);
+    if is_goal {
+        return "children".to_string();
+    }
     match latest_job(links, id) {
-        Some(job) if !is_goal => job.id.clone(),
-        _ if is_goal => "children".to_string(),
-        _ => "the tree".to_string(),
+        Some(job) => job.id.clone(),
+        None => "the tree".to_string(),
     }
 }
 
