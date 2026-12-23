@@ -10,6 +10,7 @@ crates/lambert-core/        The core library.
   src/schema.rs             Node and its field types
   src/validate.rs           split (front matter offsets), parse (every fault at once)
   src/editor.rs             FrontMatterText: lossless, key-at-a-time front-matter editor
+  src/engine.rs             Engine: read_view (scan → tree → links → status → sync write-back → attention), write flow, View
   src/write.rs              Conflict-safe writes, prepend, create, all-or-none Changeset
   src/history.rs            HistoryLog: history.jsonl of tool writes
   src/events/schema.rs      Event, EventType, EventRef
@@ -36,6 +37,7 @@ crates/lambert-core/        The core library.
   tests/render.rs           The row, node-answer and list-envelope shapes as tests
   tests/runs.rs             The run-store rules as tests
   tests/board.rs            The attention, filter and ordering rules as tests
+  tests/engine.rs           The read-view, status write-back and write-flow rules as tests
   tests/fixtures/files/     Synthetic node files
   tests/fixtures/board/     Synthetic lambert root with a framed tree and plan files
   tests/fixtures/tree/      Synthetic lambert root (prds, children, broken files)

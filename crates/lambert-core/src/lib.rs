@@ -19,7 +19,9 @@
 //! from them ([`links`]), and the computed status, progress, first-try and
 //! activity of every node with its edge-triggered write-back plan ([`status`]),
 //! the JSON shapes of the board's list row, node answer and list envelope ([`render`]),
-//! and the board's attention reasons, list filters and ordering ([`board`]).
+//! the board's attention reasons, list filters and ordering ([`board`]),
+//! and the engine every tool operation goes through: the read view with its
+//! status write-back, and the one write flow ([`engine`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
@@ -29,6 +31,7 @@ pub mod clock;
 pub mod config;
 pub mod conflicts;
 pub mod editor;
+pub mod engine;
 pub mod events;
 pub mod gate;
 pub mod history;
