@@ -339,6 +339,8 @@ pub mod proposal;
 
 // framer: loop (L9d)
 
+pub mod run;
+
 // framer: frame op (L9e)
 
 // framer: lineage hooks (L9f)
