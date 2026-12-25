@@ -357,4 +357,6 @@ pub mod schema;
 
 // framer: claude stepper (L10b)
 
+pub mod claude;
+
 // framer: summarizer (L10c)
