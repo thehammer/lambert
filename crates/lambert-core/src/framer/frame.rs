@@ -17,7 +17,7 @@
 //! module adds is the history `reason` on the reframed node, which names the
 //! job that failed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -186,6 +186,8 @@ impl FrameEngine {
             depth: depth.levels(),
             failed_jobs: failed_tasks(&view, node_id),
             record,
+            ended_logged: false,
+            notified: false,
         };
         Ok(FrameOutcome::Started {
             reply: json!({ "run_id": run_id, "state": FrameRunState::Running }),
@@ -390,10 +392,14 @@ struct RunJob {
     failed_jobs: BTreeMap<String, String>,
     /// The `running` record saved at the start.
     record: RunRecord,
+    /// `RunEnded` was appended (or tried) and the notice sent (or tried): each
+    /// happens at most once, however the run ends.
+    ended_logged: bool,
+    notified: bool,
 }
 
 impl RunJob {
-    async fn execute(self) {
+    async fn execute(mut self) {
         let mut record = self.record.clone();
         let session_id = record.session_id.clone().unwrap_or_default();
         let events = self.engine.events();
@@ -439,32 +445,42 @@ impl RunJob {
         };
 
         self.conclude(&mut record, result);
-        let saved_warnings = record.warnings.len();
+        self.announce(&mut record);
+    }
 
-        let ended = events.append(
-            &session_id,
-            EventType::RunEnded,
-            ended_payload(&record),
-            self.engine.clock().now(),
-        );
-        if let Err(e) = ended {
-            record.warnings.push(format!("event_log: {e}"));
+    /// Append `RunEnded` as the session's last event and send the notice,
+    /// each at most once. A failure of either is noted on the record, never
+    /// on the run's state.
+    fn announce(&mut self, record: &mut RunRecord) {
+        let saved_warnings = record.warnings.len();
+        if !std::mem::replace(&mut self.ended_logged, true) {
+            let ended = self.engine.events().append(
+                record.session_id.as_deref().unwrap_or_default(),
+                EventType::RunEnded,
+                ended_payload(record),
+                self.engine.clock().now(),
+            );
+            if let Err(e) = ended {
+                record.warnings.push(format!("event_log: {e}"));
+            }
         }
-        let notified = self.notifier.run_finished(
-            record.tag.as_deref(),
-            RunNotice {
-                run_id: record.run_id.clone(),
-                node_id: record.node_id.clone(),
-                state: record.state,
-                questions: record.questions.len(),
-            },
-        );
-        if let Err(e) = notified {
-            record.warnings.push(format!("notifier: {e}"));
+        if !std::mem::replace(&mut self.notified, true) {
+            let notified = self.notifier.run_finished(
+                record.tag.as_deref(),
+                RunNotice {
+                    run_id: record.run_id.clone(),
+                    node_id: record.node_id.clone(),
+                    state: record.state,
+                    questions: record.questions.len(),
+                },
+            );
+            if let Err(e) = notified {
+                record.warnings.push(format!("notifier: {e}"));
+            }
         }
         if record.warnings.len() != saved_warnings {
             // Best effort: the run's end state is already saved.
-            let _ = self.engine.runs().save(&record);
+            let _ = self.engine.runs().save(record);
         }
     }
 
@@ -477,8 +493,30 @@ impl RunJob {
         record.cost_usd = result.cost_usd;
         record.warnings.extend(result.warnings);
         record.finished_at = Some(self.engine.clock().now());
+        if let Some(draft) = &result.draft {
+            // The proposal's edits carry the hashes of this draft's start, so
+            // the staleness check must compare against the same files.
+            record.subtree_ids = started_with(draft);
+            record.subtree_sha256 = draft
+                .subtree_sha256()
+                .iter()
+                .filter(|(id, _)| record.subtree_ids.contains(id))
+                .map(|(id, sha)| (id.clone(), sha.clone()))
+                .collect();
+        }
 
         let stored = match (result.state, result.draft.as_ref()) {
+            // Nodes were written as the run went, so there is no proposal to
+            // apply later; the operator answers and frames again.
+            (FrameRunState::NeedsOperator, Some(_)) if record.apply_immediately => {
+                record.questions = result
+                    .parts
+                    .questions
+                    .iter()
+                    .filter_map(|q| serde_json::to_value(q).ok())
+                    .collect();
+                runs.save(record)
+            }
             (FrameRunState::Proposed | FrameRunState::NeedsOperator, Some(draft)) => {
                 let mut proposal = proposal::build(draft, record, result.parts);
                 proposal.history_reasons = self.reframe_reasons(draft);
@@ -527,6 +565,47 @@ impl RunJob {
             }
         }
     }
+}
+
+/// A run future that is dropped before it ended (the host never spawned it,
+/// cancelled it, or a step after the loop panicked) must not leave its record
+/// `running`: that would refuse every overlapping run until a restart.
+impl Drop for RunJob {
+    fn drop(&mut self) {
+        if self.notified {
+            return;
+        }
+        let runs = self.engine.runs();
+        let mut record = runs
+            .load(&self.record.run_id)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| self.record.clone());
+        if record.state == FrameRunState::Running {
+            record.state = FrameRunState::Failed;
+            record.failure = Some("internal: the run ended before it finished".into());
+            record.finished_at = Some(self.engine.clock().now());
+            let _ = runs.save(&record);
+        }
+        // A notifier that panics here would abort an unwinding thread.
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| self.announce(&mut record)));
+    }
+}
+
+/// The subtree's ids as the draft started: its nodes less the ones it created.
+fn started_with(draft: &Draft) -> Vec<String> {
+    let created: BTreeSet<&str> = draft
+        .ops()
+        .iter()
+        .filter(|op| matches!(op, DraftOp::Create { .. }))
+        .map(DraftOp::node_id)
+        .collect();
+    draft
+        .subtree()
+        .iter()
+        .filter(|id| !created.contains(id.as_str()))
+        .cloned()
+        .collect()
 }
 
 /// Whether the draft gave `node_id` a new approach or made it a goal.

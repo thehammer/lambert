@@ -1474,3 +1474,78 @@ async fn a_failed_runs_session_log_starts_with_run_started_and_ends_with_run_end
     let failure = rig.record(&run_id).failure.expect("a failure reason");
     assert_eq!(events.last().unwrap().payload["failure"], failure.as_str());
 }
+
+// ---------------------------------------------------------------------------
+// Review follow-ups: runs that cannot be applied, abandoned or raced
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_apply_immediately_run_that_needs_the_operator_keeps_its_questions_but_stores_no_proposal(
+) {
+    let rig = rig(needing_the_operator());
+
+    let run_id = rig
+        .finish(json!({ "node_id": "demo.server", "apply_immediately": true }))
+        .await;
+
+    let record = rig.record(&run_id);
+    assert_eq!(record.state, FrameRunState::NeedsOperator);
+    assert_eq!(record.questions.len(), 1);
+    assert!(
+        record.proposal.is_none(),
+        "what was written as the run went cannot be applied again"
+    );
+    assert_eq!(
+        rig.refused(json!({ "node_id": "demo.server", "apply": run_id }))
+            .code,
+        "invalid_args"
+    );
+    assert_bracketed(&rig, &run_id, FrameRunState::NeedsOperator);
+    assert_eq!(rig.notices().len(), 1);
+}
+
+#[tokio::test]
+async fn a_run_dropped_before_it_finished_is_failed_and_the_operator_is_told_once() {
+    let rig = rig(proposing());
+    let (reply, run) = started(rig.start(args("demo.server")));
+    let run_id = reply["run_id"].as_str().unwrap().to_string();
+
+    drop(run);
+
+    let record = rig.record(&run_id);
+    assert_eq!(record.state, FrameRunState::Failed);
+    assert!(record.failure.is_some());
+    assert!(record.finished_at.is_some());
+    let notices = rig.notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].1.run_id, run_id);
+    assert_eq!(notices[0].1.state, FrameRunState::Failed);
+    assert_eq!(
+        rig.events(&run_id).last().map(|e| e.event_type),
+        Some(EventType::RunEnded)
+    );
+    assert_eq!(
+        rig.start(args("demo.server")).map(|_| ()).err(),
+        None,
+        "a dropped run no longer blocks the node"
+    );
+}
+
+#[tokio::test]
+async fn a_node_edited_before_the_run_is_first_polled_does_not_make_its_proposal_stale() {
+    let rig = rig(proposing());
+    let (reply, run) = started(rig.start(args("demo.server")));
+    let run_id = reply["run_id"].as_str().unwrap().to_string();
+
+    edit_node(
+        rig.root.path(),
+        "demo.server.store",
+        "# Store",
+        "# Store\n\nAn operator's note.",
+    );
+    run.await;
+
+    assert_eq!(rig.record(&run_id).state, FrameRunState::Proposed);
+    rig.applied("demo.server", &run_id);
+    assert!(rig.node_file("demo.server.cache").exists());
+}
