@@ -196,6 +196,12 @@ impl Draft {
 
     /// Add a node under a parent inside the subtree.
     pub fn create(&mut self, id: &str, node: Node, body: &str) -> Result<(), DraftError> {
+        if node.node_id != id || !validate::is_node_id(id) {
+            return Err(DraftError::Invalid {
+                id: id.to_string(),
+                detail: "id must equal the node's node_id and be a valid node id".into(),
+            });
+        }
         match node.parent_id.as_deref() {
             Some(p) if self.subtree.contains(p) => {}
             _ => return Err(DraftError::OutsideSubtree(id.to_string())),
@@ -241,6 +247,12 @@ impl Draft {
             id: id.to_string(),
             detail,
         })?;
+        if edited.node_id != current.node_id || edited.parent_id != current.parent_id {
+            return Err(DraftError::Invalid {
+                id: id.to_string(),
+                detail: "an edit cannot change node_id or parent_id".into(),
+            });
+        }
         self.rebuild_with(|files| {
             if let Some(f) = files.iter_mut().find(|f| f.node.node_id == id) {
                 f.node = edited;
