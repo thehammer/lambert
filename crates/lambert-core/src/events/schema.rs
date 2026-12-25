@@ -37,6 +37,14 @@ pub enum EventType {
     RequirementsRevised,
     /// `{ summary_id, covers_from: EventRef, covers_through: EventRef, content }`
     LineageSummaryCreated,
+    /// `{ run_id, node_id, depth, apply_immediately }`
+    RunStarted,
+    /// `{ run_id, state, cost_usd, failure? }`
+    RunEnded,
+    /// `{ between: [a, b], kind, conflict, detail? }`
+    ConflictResolved,
+    /// `{ node_id, question: { what, options }, chose, rejected, reason }`
+    AutoDecided,
 }
 
 /// A pointer at one event.

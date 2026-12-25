@@ -22,6 +22,7 @@
 //! the board's attention reasons, list filters and ordering ([`board`]),
 //! and the engine every tool operation goes through: the read view with its
 //! status write-back, and the one write flow ([`engine`]),
+//! the framer's step contract and in-memory draft tree ([`framer`]),
 //! and the tool-operation core: error type, descriptors, write classification and
 //! dispatch of the 14 `lambert.*` tools ([`ops`]),
 //! and the backfill that proposes front matter for PRDs that have none ([`backfill`]).
@@ -37,6 +38,7 @@ pub mod conflicts;
 pub mod editor;
 pub mod engine;
 pub mod events;
+pub mod framer;
 pub mod gate;
 pub mod history;
 pub mod links;
