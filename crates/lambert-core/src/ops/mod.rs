@@ -29,6 +29,7 @@ mod lineage;
 mod link;
 
 // ops: resolve (L7)
+mod resolve;
 
 // ops: backfill (L8c)
 
@@ -191,7 +192,7 @@ pub fn call(
         "lambert.node_unlink" => link::node_unlink(engine, sources, args, ctx),
 
         // ops: resolve (L7)
-        "lambert.resolve" => Err(pending("L7")),
+        "lambert.resolve" => resolve::resolve(engine, sources, args, ctx),
 
         // ops: backfill (L8c)
         "lambert.backfill" => Err(pending("L8c")),
