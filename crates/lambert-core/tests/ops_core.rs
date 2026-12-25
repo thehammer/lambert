@@ -141,7 +141,7 @@ fn the_mutating_tools_are_writes() {
 #[test]
 fn backfill_is_a_write_only_when_it_applies_or_undoes() {
     assert!(is_write("lambert.backfill", &json!({"apply": true})));
-    assert!(is_write("lambert.backfill", &json!({"undo": true})));
+    assert!(is_write("lambert.backfill", &json!({"undo": "bf-x"})));
     assert!(!is_write("lambert.backfill", &json!({})));
 }
 
@@ -227,19 +227,8 @@ fn an_unknown_tool_is_unknown_tool() {
 }
 
 // ---------------------------------------------------------------------------
-// Pending slices and the host's framer
+// The host's framer
 // ---------------------------------------------------------------------------
-
-#[test]
-fn each_tool_family_answers_not_implemented_naming_the_slice_it_lands_with() {
-    let rig = Rig::new();
-    let cases = [("lambert.backfill", json!({}), "L8c")];
-    for (name, args, slice) in cases {
-        let err = rig.call(name, args).unwrap_err();
-        assert_eq!(err.code, "not_implemented", "{name}");
-        assert_eq!(err.detail, format!("lands with {slice}"), "{name}");
-    }
-}
 
 #[test]
 fn the_async_tools_are_not_supported_without_the_hosts_framer() {
