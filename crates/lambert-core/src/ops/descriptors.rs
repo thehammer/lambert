@@ -143,11 +143,29 @@ fn node_create() -> Value {
             "title": { "type": "string" },
             "grain": { "type": "string" },
             "body": { "type": "string" },
-            "approach": { "type": "string" },
+            "approach": {
+                "type": "object",
+                "properties": {
+                    "summary": { "type": "string" },
+                    "commits_to": { "type": "array", "items": { "type": "string" } },
+                    "touches": { "type": "array", "items": { "type": "string" } },
+                    "interfaces": {
+                        "type": "object",
+                        "properties": {
+                            "changes": { "type": "array", "items": { "type": "string" } },
+                            "uses": { "type": "array", "items": { "type": "string" } },
+                        },
+                        "additionalProperties": false,
+                    },
+                    "constraints_read": { "type": "array", "items": { "type": "string" } },
+                    "committed_at": { "type": "string" },
+                },
+                "additionalProperties": false,
+            },
             "done_when": { "type": "string" },
             "after": { "type": "array", "items": { "type": "string" } },
             "framer_mode": { "type": "string" },
-            "blocked_on": { "type": "string" },
+            "blocked_on": { "type": "array", "items": { "type": "string" } },
             "blocked_reason": { "type": "string" },
             // Root node.
             "path": { "type": "string" },

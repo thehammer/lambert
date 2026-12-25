@@ -22,6 +22,7 @@ mod read;
 mod lineage;
 
 // ops: node_create (L6a)
+mod create;
 
 // ops: node_update (L6b)
 
@@ -182,7 +183,7 @@ pub fn call(
         "lambert.session_log" => lineage::session_log(engine, args),
 
         // ops: node_create (L6a)
-        "lambert.node_create" => Err(pending("L6a")),
+        "lambert.node_create" => create::node_create(engine, sources, args, ctx),
 
         // ops: node_update (L6b)
         "lambert.node_update" => Err(pending("L6b")),
