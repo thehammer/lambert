@@ -114,7 +114,7 @@ pub(super) fn conflicts_of(
 // ---------------------------------------------------------------------------
 
 /// The `lambert.get` answer for `file`.
-fn answer(
+pub(super) fn answer(
     engine: &Engine,
     view: &View,
     file: &NodeFile,
