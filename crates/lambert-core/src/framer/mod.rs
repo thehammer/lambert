@@ -331,6 +331,8 @@ pub trait FrameNotifier: Send + Sync {
 
 // framer: proposal (L9c)
 
+pub mod proposal;
+
 // framer: loop (L9d)
 
 // framer: frame op (L9e)
