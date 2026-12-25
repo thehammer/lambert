@@ -434,6 +434,7 @@ impl RunJob {
                 draft: None,
                 parts: ProposalParts::default(),
                 cost_usd: 0.0,
+                warnings: Vec::new(),
             },
         };
 
@@ -474,6 +475,7 @@ impl RunJob {
         record.state = result.state;
         record.failure = result.failure;
         record.cost_usd = result.cost_usd;
+        record.warnings.extend(result.warnings);
         record.finished_at = Some(self.engine.clock().now());
 
         let stored = match (result.state, result.draft.as_ref()) {
