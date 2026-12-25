@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 
 use super::draft::{Draft, DraftError, DraftOp, SharedDraft};
 use super::escalate::{approach_out, settle_fork, EscalationCx, Fork, ForkOutcome};
+use super::pressure::PressureHooks;
 use super::proposal::{self, PickNote, ProposalError, ProposalParts};
 use super::{
     AnsweredQuestion, ApproachDraft, Assessment, ChildDraft, ChildView, FailedJob, FrameInput,
@@ -79,6 +80,10 @@ pub trait RunHooks: Send + Sync {
     /// Called alongside every step. A returned summary becomes
     /// `history_summary` on later inputs for that node's subtree.
     async fn before_step(&self, cx: &RunContext, node_id: &str) -> Option<String>;
+    /// What the hooks skipped or degraded on, for the run record.
+    fn warnings(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// No lineage behaviour: the root's current epoch, and no summaries.
@@ -102,13 +107,13 @@ impl RunHooks for NoHooks {
     }
 }
 
-/// The hooks a run uses. Returns [`NoHooks`] until the lineage slice (L9f)
-/// changes this body.
+/// The hooks a run uses: the requirements check and context-pressure
+/// summaries of [`PressureHooks`].
 pub fn default_hooks(
-    _summarizer: Option<Arc<dyn Summarizer>>,
-    _settings: &LambertSettings,
+    summarizer: Option<Arc<dyn Summarizer>>,
+    settings: &LambertSettings,
 ) -> Arc<dyn RunHooks> {
-    Arc::new(NoHooks)
+    Arc::new(PressureHooks::new(summarizer, settings.clone()))
 }
 
 /// Everything one run needs. Time is the engine's clock.
@@ -136,6 +141,8 @@ pub struct RunResult {
     pub draft: Option<Draft>,
     pub parts: ProposalParts,
     pub cost_usd: f64,
+    /// What the hooks degraded on, e.g. `lineage_summary_skipped: ..`.
+    pub warnings: Vec<String>,
 }
 
 /// Run the framer on `cx.target`.
@@ -149,6 +156,7 @@ pub async fn run_frame(cx: RunContext) -> RunResult {
                 draft: None,
                 parts: ProposalParts::default(),
                 cost_usd: 0.0,
+                warnings: Vec::new(),
             }
         }
     };
@@ -290,6 +298,7 @@ impl Run<'_> {
                 cost_usd,
             },
             cost_usd,
+            warnings: self.cx.hooks.warnings(),
         }
     }
 
