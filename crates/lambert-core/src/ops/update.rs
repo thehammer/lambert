@@ -19,6 +19,7 @@ use crate::clock::rfc3339_central;
 use crate::editor::{FrontMatterText, YamlOut};
 use crate::engine::{set_updated_today, Engine, EngineError, View};
 use crate::events::schema::EventType;
+use crate::events::store::EventStoreError;
 use crate::gate;
 use crate::history::HistoryEntry;
 use crate::render::{self, NodeJsonInput};
@@ -58,6 +59,29 @@ const REFUSED: [(&str, &str); 6] = [
 
 /// How many of the node's latest tool writes the answer shows.
 const HISTORY_SHOWN: usize = 20;
+
+const FRAMER_MODES: [(&str, FramerMode); 2] = [
+    ("stop_and_ask", FramerMode::StopAndAsk),
+    ("pick_and_record", FramerMode::PickAndRecord),
+];
+
+const PRIORITIES: [(&str, Priority); 4] = [
+    ("high", Priority::High),
+    ("medium", Priority::Medium),
+    ("low", Priority::Low),
+    ("someday", Priority::Someday),
+];
+
+const GRAINS: [(&str, Grain); 2] = [("goal", Grain::Goal), ("task", Grain::Task)];
+
+const STATUSES: [(&str, Status); 6] = [
+    ("framing", Status::Framing),
+    ("ready", Status::Ready),
+    ("blocked", Status::Blocked),
+    ("in-progress", Status::InProgress),
+    ("done", Status::Done),
+    ("abandoned", Status::Abandoned),
+];
 
 type Planned = (Changeset, Vec<HistoryEntry>);
 
@@ -240,16 +264,12 @@ impl<'a> Plan<'a> {
         let Some(v) = self.args.get("framer_mode") else {
             return Ok(());
         };
-        let (mode, name) = match v.as_str() {
-            Some("stop_and_ask") => (FramerMode::StopAndAsk, "stop_and_ask"),
-            Some("pick_and_record") => (FramerMode::PickAndRecord, "pick_and_record"),
-            _ => {
-                return invalid(
-                    "framer_mode",
-                    "must be \"stop_and_ask\" or \"pick_and_record\"",
-                )
-            }
-        };
+        let (mode, name) = parse_enum(
+            v,
+            "framer_mode",
+            &FRAMER_MODES,
+            "must be \"stop_and_ask\" or \"pick_and_record\"",
+        )?;
         if self.node.framer_mode != Some(mode) {
             self.set(
                 "framer_mode",
@@ -266,18 +286,12 @@ impl<'a> Plan<'a> {
             return Ok(());
         };
         self.roots_only("priority")?;
-        let (priority, name) = match v.as_str() {
-            Some("high") => (Priority::High, "high"),
-            Some("medium") => (Priority::Medium, "medium"),
-            Some("low") => (Priority::Low, "low"),
-            Some("someday") => (Priority::Someday, "someday"),
-            _ => {
-                return invalid(
-                    "priority",
-                    "must be \"high\", \"medium\", \"low\" or \"someday\"",
-                )
-            }
-        };
+        let (priority, name) = parse_enum(
+            v,
+            "priority",
+            &PRIORITIES,
+            "must be \"high\", \"medium\", \"low\" or \"someday\"",
+        )?;
         if self.node.priority != Some(priority) {
             self.set("priority", YamlOut::str(name), format!("priority: {name}"));
             self.node.priority = Some(priority);
@@ -379,60 +393,70 @@ impl<'a> Plan<'a> {
             return Ok(());
         }
         if let Some(v) = on {
-            let list = blocked_on_list(v)?;
-            if list != self.node.blocked_on {
-                let line = format!(
-                    "blocked_on: {} → {}",
-                    show(&self.node.blocked_on),
-                    show(&list)
-                );
-                self.set("blocked_on", YamlOut::strs(list.clone()), line);
-                self.node.blocked_on = list;
-            }
+            self.blocked_on(v)?;
         }
+        let cleared = matches!(reason, Some(Value::Null));
         let given = match reason {
             Some(Value::Null) | None => None,
             Some(v) => Some(one_line(v, "blocked_reason")?),
         };
         if waits_on_a_person(&self.node.blocked_on) {
-            let wanted = match (reason, given) {
-                (Some(Value::Null), _) => None,
-                (_, Some(line)) => Some(BlockedReason::Line(line)),
-                (_, None) => self.node.blocked_reason.clone(),
-            };
-            match wanted {
-                None => {
-                    return invalid(
-                        "blocked_reason",
-                        "is required while blocked_on has \"operator\" or a \"question:\" entry",
-                    )
-                }
-                Some(BlockedReason::Line(line))
-                    if self.node.blocked_reason.as_ref()
-                        != Some(&BlockedReason::Line(line.clone())) =>
-                {
-                    self.set(
-                        "blocked_reason",
-                        YamlOut::str(&line),
-                        format!("blocked_reason: {line}"),
-                    );
-                    self.node.blocked_reason = Some(BlockedReason::Line(line));
-                }
-                Some(_) => {}
-            }
+            self.require_reason(cleared, given)
         } else {
-            if given.is_some() {
-                return invalid(
+            self.drop_reason(given)
+        }
+    }
+
+    fn blocked_on(&mut self, v: &Value) -> Result<(), ToolError> {
+        let list = blocked_on_list(v)?;
+        if list != self.node.blocked_on {
+            let line = format!(
+                "blocked_on: {} → {}",
+                show(&self.node.blocked_on),
+                show(&list)
+            );
+            self.set("blocked_on", YamlOut::strs(list.clone()), line);
+            self.node.blocked_on = list;
+        }
+        Ok(())
+    }
+
+    /// The node waits on a person, so it needs a reason: the one `given`, or
+    /// the one it already has unless the call `cleared` it.
+    fn require_reason(&mut self, cleared: bool, given: Option<String>) -> Result<(), ToolError> {
+        if cleared || (given.is_none() && self.node.blocked_reason.is_none()) {
+            return invalid(
+                "blocked_reason",
+                "is required while blocked_on has \"operator\" or a \"question:\" entry",
+            );
+        }
+        if let Some(line) = given {
+            let new = BlockedReason::Line(line.clone());
+            if self.node.blocked_reason.as_ref() != Some(&new) {
+                self.set(
                     "blocked_reason",
-                    "needs blocked_on to have \"operator\" or a \"question:\" entry",
+                    YamlOut::str(&line),
+                    format!("blocked_reason: {line}"),
                 );
+                self.node.blocked_reason = Some(new);
             }
-            if self.node.blocked_reason.take().is_some() {
-                self.remove(
-                    "blocked_reason",
-                    "blocked_reason removed (the block is cleared)".to_string(),
-                );
-            }
+        }
+        Ok(())
+    }
+
+    /// The node waits on no person: a reason is refused, and a stale one goes.
+    fn drop_reason(&mut self, given: Option<String>) -> Result<(), ToolError> {
+        if given.is_some() {
+            return invalid(
+                "blocked_reason",
+                "needs blocked_on to have \"operator\" or a \"question:\" entry",
+            );
+        }
+        if self.node.blocked_reason.take().is_some() {
+            self.remove(
+                "blocked_reason",
+                "blocked_reason removed (the block is cleared)".to_string(),
+            );
         }
         Ok(())
     }
@@ -443,11 +467,7 @@ impl<'a> Plan<'a> {
         let Some(v) = self.args.get("grain") else {
             return Ok(());
         };
-        let (grain, name) = match v.as_str() {
-            Some("goal") => (Grain::Goal, "goal"),
-            Some("task") => (Grain::Task, "task"),
-            _ => return invalid("grain", "must be \"goal\" or \"task\""),
-        };
+        let (grain, name) = parse_enum(v, "grain", &GRAINS, "must be \"goal\" or \"task\"")?;
         if grain == self.node.grain {
             return Ok(());
         }
@@ -483,7 +503,12 @@ impl<'a> Plan<'a> {
         let Some(v) = self.args.get("status") else {
             return Ok(());
         };
-        let to = parse_status(v)?;
+        let (to, _) = parse_enum(
+            v,
+            "status",
+            &STATUSES,
+            "must be framing, ready, blocked, in-progress, done or abandoned",
+        )?;
         let live = self.live_jobs();
         let mut forced = false;
         if to == Status::Done && !live.is_empty() {
@@ -669,25 +694,7 @@ fn requirements_revised(
             return invalid("requirements_revised", "is recorded on a root only");
         }
         before = computed_status(view, &id);
-        let store = |e: crate::events::store::EventStoreError| {
-            ToolError::new("store_unavailable", e.to_string())
-        };
-        let count = engine.events().current_epoch(&id).map_err(store)?;
-        let epoch = if mirrored_epoch(file)? < count {
-            count
-        } else {
-            let session = engine.events().start_session();
-            let payload = json!({
-                "root_id": id,
-                "epoch": count + 1,
-                "change_summary": description,
-            });
-            engine
-                .events()
-                .append(&session, EventType::RequirementsRevised, payload, ctx.now)
-                .map_err(store)?;
-            count + 1
-        };
+        let epoch = record_epoch(engine, file, description, ctx.now)?;
         recorded = Some(epoch);
 
         let mut changes = Changeset {
@@ -719,6 +726,33 @@ fn requirements_revised(
     let mut out = answer(engine, &view, &id, true, before)?;
     out["epoch"] = json!(recorded);
     Ok(out)
+}
+
+/// The epoch the root now stands at: the log's count when the mirror lags it
+/// (a revision already recorded), else one more after appending the event.
+fn record_epoch(
+    engine: &Engine,
+    file: &NodeFile,
+    description: &str,
+    now: DateTime<Utc>,
+) -> Result<u32, ToolError> {
+    let id = &file.node.node_id;
+    let store = |e: EventStoreError| ToolError::new("store_unavailable", e.to_string());
+    let count = engine.events().current_epoch(id).map_err(store)?;
+    if mirrored_epoch(file)? < count {
+        return Ok(count);
+    }
+    let session = engine.events().start_session();
+    let payload = json!({
+        "root_id": id,
+        "epoch": count + 1,
+        "change_summary": description,
+    });
+    engine
+        .events()
+        .append(&session, EventType::RequirementsRevised, payload, now)
+        .map_err(store)?;
+    Ok(count + 1)
 }
 
 /// The `current_epoch` the root's front matter holds; 0 when absent.
@@ -863,18 +897,17 @@ fn waits_on_a_person(blocked_on: &[String]) -> bool {
         .any(|b| b == "operator" || b.starts_with("question:"))
 }
 
-fn parse_status(v: &Value) -> Result<Status, ToolError> {
-    match v.as_str() {
-        Some("framing") => Ok(Status::Framing),
-        Some("ready") => Ok(Status::Ready),
-        Some("blocked") => Ok(Status::Blocked),
-        Some("in-progress") => Ok(Status::InProgress),
-        Some("done") => Ok(Status::Done),
-        Some("abandoned") => Ok(Status::Abandoned),
-        _ => invalid(
-            "status",
-            "must be framing, ready, blocked, in-progress, done or abandoned",
-        ),
+/// The variant `v` names in `table`, with that name; `expected` is the
+/// detail of the refusal when it names none.
+fn parse_enum<T: Copy>(
+    v: &Value,
+    field: &str,
+    table: &[(&'static str, T)],
+    expected: &str,
+) -> Result<(T, &'static str), ToolError> {
+    match table.iter().find(|(name, _)| v.as_str() == Some(name)) {
+        Some(&(name, variant)) => Ok((variant, name)),
+        None => invalid(field, expected),
     }
 }
 
