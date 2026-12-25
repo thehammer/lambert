@@ -339,6 +339,9 @@ pub trait FrameNotifier: Send + Sync {
 
 // framer: runner and schemas (L10a)
 
+pub mod runner;
+pub mod schema;
+
 // framer: claude stepper (L10b)
 
 // framer: summarizer (L10c)
