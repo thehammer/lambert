@@ -34,6 +34,7 @@ mod link;
 mod resolve;
 
 // ops: backfill (L8c)
+mod backfill;
 
 pub use descriptors::{descriptors, OpDescriptor};
 
@@ -197,7 +198,7 @@ pub fn call(
         "lambert.resolve" => resolve::resolve(engine, sources, args, ctx),
 
         // ops: backfill (L8c)
-        "lambert.backfill" => Err(pending("L8c")),
+        "lambert.backfill" => backfill::backfill(engine, sources, args, ctx),
 
         // async ops: the host's framer (NF2)
         "lambert.frame" | "lambert.summarize_lineage" => {
@@ -209,10 +210,6 @@ pub fn call(
             format!("no tool named {name}"),
         )),
     }
-}
-
-fn pending(slice: &str) -> ToolError {
-    ToolError::new("not_implemented", format!("lands with {slice}"))
 }
 
 /// Checks `args` against a descriptor's object schema: an object, no unknown

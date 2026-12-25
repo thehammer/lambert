@@ -235,7 +235,7 @@ fn backfill() -> Value {
         json!({
             "apply": { "type": "boolean" },
             "overrides": { "type": "object" },
-            "undo": { "type": "boolean" },
+            "undo": { "type": "string" },
             "open_phrases": { "type": "array", "items": { "type": "string" } },
         }),
         &[],
