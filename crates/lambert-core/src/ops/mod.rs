@@ -26,6 +26,7 @@ mod lineage;
 // ops: node_update (L6b)
 
 // ops: node_link (L6c)
+mod link;
 
 // ops: resolve (L7)
 
@@ -186,7 +187,8 @@ pub fn call(
         "lambert.node_update" => Err(pending("L6b")),
 
         // ops: node_link (L6c)
-        "lambert.node_link" | "lambert.node_unlink" => Err(pending("L6c")),
+        "lambert.node_link" => link::node_link(engine, sources, args, ctx),
+        "lambert.node_unlink" => link::node_unlink(engine, sources, args, ctx),
 
         // ops: resolve (L7)
         "lambert.resolve" => Err(pending("L7")),

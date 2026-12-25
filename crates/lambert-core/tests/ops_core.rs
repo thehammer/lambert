@@ -236,8 +236,6 @@ fn each_tool_family_answers_not_implemented_naming_the_slice_it_lands_with() {
     let cases = [
         ("lambert.node_create", json!({}), "L6a"),
         ("lambert.node_update", json!({"node_id": "demo"}), "L6b"),
-        ("lambert.node_link", json!({"node_id": "demo"}), "L6c"),
-        ("lambert.node_unlink", json!({"node_id": "demo"}), "L6c"),
         ("lambert.resolve", json!({"node_id": "demo"}), "L7"),
         ("lambert.backfill", json!({}), "L8c"),
     ];
