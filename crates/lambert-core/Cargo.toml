@@ -29,3 +29,7 @@ test-support = []
 [[test]]
 name = "framer_escalate"
 required-features = ["test-support"]
+
+[[test]]
+name = "framer_loop"
+required-features = ["test-support"]

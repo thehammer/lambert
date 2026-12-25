@@ -352,7 +352,7 @@ fn draft_failed(e: DraftError) -> StepError {
     StepError::CliFailed(format!("draft: {e}"))
 }
 
-fn approach_out(a: &Approach) -> YamlOut {
+pub(super) fn approach_out(a: &Approach) -> YamlOut {
     let mut block = vec![
         ("summary".to_string(), YamlOut::str(&a.summary)),
         (
