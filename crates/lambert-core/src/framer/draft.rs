@@ -14,7 +14,7 @@ use serde_yaml::{Mapping, Value};
 
 use crate::editor::YamlOut;
 use crate::engine::View;
-use crate::scan::{Location, NodeFile, Snapshot};
+use crate::scan::{Location, NodeFile, Repository, Snapshot};
 use crate::schema::Node;
 use crate::tree::Tree;
 use crate::validate::{self, Split};
@@ -185,6 +185,12 @@ impl Draft {
         &self.tree
     }
 
+    /// Where a node of this draft's tree lives (or would live, if created):
+    /// the repository's `child_path` under the tree's root.
+    pub fn child_path(&self, id: &str) -> PathBuf {
+        Repository::new(self.repo_root.clone()).child_path(&self.root_id, id)
+    }
+
     pub fn ops(&self) -> &[DraftOp] {
         &self.ops
     }
@@ -209,11 +215,7 @@ impl Draft {
         if self.tree.node(id).is_some() {
             return Err(DraftError::AlreadyExists(id.to_string()));
         }
-        let path = self
-            .repo_root
-            .join(".claude/lambert/nodes")
-            .join(&self.root_id)
-            .join(format!("{id}.md"));
+        let path = self.child_path(id);
         let file = NodeFile {
             path,
             node: node.clone(),

@@ -335,6 +335,8 @@ pub mod fake;
 
 // framer: proposal (L9c)
 
+pub mod proposal;
+
 // framer: loop (L9d)
 
 // framer: frame op (L9e)
