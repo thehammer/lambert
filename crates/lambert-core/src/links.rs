@@ -219,8 +219,9 @@ pub fn link_all(tree: &Tree, sources: &dyn LinkSources, root: &Path) -> Links {
     }
 }
 
-/// Node ids a job's plan matches through `plan_docs`.
-fn plan_doc_matches<'a>(
+/// Node ids a job's plan matches through `plan_docs`. Shared with backfill,
+/// which matches jobs to files that have no front matter yet.
+pub(crate) fn plan_doc_matches<'a>(
     job: &JobFacts,
     docs: &[(&'a str, PathBuf, Option<DocPrint>)],
 ) -> Vec<&'a str> {
