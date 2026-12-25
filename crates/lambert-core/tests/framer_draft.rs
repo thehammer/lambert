@@ -905,13 +905,9 @@ fn the_framer_module_carries_its_slice_markers_in_order_each_followed_by_a_blank
             .unwrap_or_else(|| panic!("marker `{m}` missing or out of order"))
             + from;
         let after = &src[at + m.len()..];
-        // The last marker ends the file, and rustfmt strips a trailing blank
-        // line, so it need only end its line.
-        let ok = if m == markers[markers.len() - 1] {
-            after.trim().is_empty()
-        } else {
-            after.starts_with("\n\n")
-        };
+        // While the last marker is still empty it ends the file, and rustfmt
+        // strips a trailing blank line, so it need only end its line.
+        let ok = after.starts_with("\n\n") || after.trim().is_empty();
         assert!(ok, "marker `{m}` is not followed by a blank line");
         from = at + m.len();
     }

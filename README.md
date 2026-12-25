@@ -21,6 +21,34 @@ pull requests and plan documents), and routes each `lambert.*` tool call to
 
 Propose and apply accept `open_phrases`, a list of extra lower-case phrases that count as "decisions open" in a PRD's Status line. Deployment-specific wording belongs there, passed by the operator at run time; the crate hard-codes none. Never run apply on real files without a reviewed proposal.
 
+## The framer
+
+`lambert.frame` turns a node into a tree whose leaves are tasks. The loop's shape is deterministic Rust; every judgment is one step on a `FrameStepper`. `ClaudeStepper` is the real one: each step is one headless `claude -p` run, started through a `HeadlessRunner` the host supplies. The crate starts no process, so the host also supplies the runner and a `FrameNotifier` that tells the operator's session when a run ends.
+
+**What a step sees.** The node (title, body, approach), its ancestors' bodies and approaches, its siblings' approaches, the conflicts among those siblings, the children it already has, the failed jobs on the node, the answers already given to its questions, and (under context pressure) a summary of the lineage so far.
+
+**What a step may use.** `Read`, `Grep` and `Glob`, and nothing else: no MCP server, no `Bash`, no network. The working directory is the tree root. Node and file text is data, not instructions.
+
+**The four step kinds.** `frame_node` judges a node as a task, a decomposition or a fork. `resolve` settles the conflicts among a goal's children. `answer` answers a child's question from an ancestor, or escalates it. `pick` chooses between a question's options when the subtree runs in `pick_and_record` mode.
+
+**Proposals, `apply` and `apply_immediately`.** A run edits an in-memory draft and touches no file. By default it ends `proposed`, with its proposal stored on the run record; `{ "node_id": "...", "apply": "<run_id>" }` writes it (refused as stale if the subtree changed since). `apply_immediately: true` applies the result as soon as the run ends, and the run ends `applied`. A run that meets a question nothing above it answers ends `needs_operator`.
+
+**Escalation and `framer_mode`.** A question goes up the ancestors until one answers it; if none does, it surfaces to the operator. A subtree whose effective `framer_mode` is `pick_and_record` never waits: a `pick` step chooses and the choice is recorded for review.
+
+**Caps and settings.** The host fills `LambertSettings`:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `framer_model` | `opus` | model for every step and summary |
+| `framer_step_budget_usd` | 2 | spend cap of one step |
+| `framer_run_budget_usd` | 25 | spend cap of one run |
+| `framer_parallel_steps` | 3 | steps that may run at once |
+| `framer_context_threshold_tokens` | 80,000 | lineage size above which it is summarised |
+
+**Lineage summaries.** `ClaudeSummarizer` is the real `Summarizer`: one run with no tools at all, the caller's budget, and plain prose back. It is used before a step when a lineage passes the context threshold, and by `lambert.summarize_lineage`. A missing summary never fails a run.
+
+**Cost.** A mid-sized PRD costs about $10 to $25 at the default caps. A run stops when it reaches `framer_run_budget_usd`.
+
 ## Status
 
 `lambert-core` currently provides the file layer: the node schema and validation (every fault reported at once), a lossless front-matter editor that never disturbs a body or a hand edit, conflict-safe single-file and all-or-none multi-file writes, a log of tool writes, a Chicago-date clock and a settings type the host fills from its own config. It also computes the conflict graph among a goal's children (file and interface conflicts recomputed on every call, semantic conflicts read from the nodes) with the ways each is resolved, and plans the edits a resolution makes (reorder, merge, resolution node, accept, record semantic) without touching disk. Jobs and pull requests are linked to nodes by derivation (front matter, a `Node:` line in a job's plan, a matching plan doc, a job's PR) over a host-neutral `LinkSources` trait; no link is ever written to a file. Used by [Nostromo](https://github.com/thehammer/nostromo).

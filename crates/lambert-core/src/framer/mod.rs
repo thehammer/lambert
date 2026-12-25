@@ -360,3 +360,5 @@ pub mod schema;
 pub mod claude;
 
 // framer: summarizer (L10c)
+
+pub mod summarizer;
