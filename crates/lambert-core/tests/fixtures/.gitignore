@@ -1,0 +1,4 @@
+# Test fixtures contain .claude/ directories that hold node files.
+# Override the global rule that would otherwise ignore them.
+!.claude/
+!.claude/**
