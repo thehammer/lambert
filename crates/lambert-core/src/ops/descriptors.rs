@@ -185,9 +185,12 @@ fn node_update() -> Value {
             "grain": { "type": "string" },
             "status": { "type": "string" },
             "after": { "type": "array", "items": { "type": "string" } },
-            "blocked_on": { "type": ["string", "null"] },
+            "blocked_on": {
+                "type": ["string", "array", "null"],
+                "items": { "type": "string" },
+            },
             "blocked_reason": { "type": ["string", "null"] },
-            "approach": { "type": "string" },
+            "approach": { "type": "object" },
             "done_when": { "type": "string" },
             "framer_mode": { "type": "string" },
             "superseded_by": { "type": ["string", "null"] },
@@ -195,7 +198,12 @@ fn node_update() -> Value {
             "tags": { "type": "array", "items": { "type": "string" } },
             "reason": { "type": "string" },
             "force": { "type": "boolean" },
-            "requirements_revised": { "type": "boolean" },
+            "requirements_revised": {
+                "type": "object",
+                "properties": { "description": { "type": "string" } },
+                "required": ["description"],
+                "additionalProperties": false,
+            },
         }),
         &["node_id"],
     )

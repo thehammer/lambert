@@ -25,6 +25,7 @@ mod lineage;
 mod create;
 
 // ops: node_update (L6b)
+mod update;
 
 // ops: node_link (L6c)
 mod link;
@@ -186,7 +187,7 @@ pub fn call(
         "lambert.node_create" => create::node_create(engine, sources, args, ctx),
 
         // ops: node_update (L6b)
-        "lambert.node_update" => Err(pending("L6b")),
+        "lambert.node_update" => update::node_update(engine, sources, args, ctx),
 
         // ops: node_link (L6c)
         "lambert.node_link" => link::node_link(engine, sources, args, ctx),
