@@ -23,11 +23,13 @@
 //! and the engine every tool operation goes through: the read view with its
 //! status write-back, and the one write flow ([`engine`]),
 //! and the tool-operation core: error type, descriptors, write classification and
-//! dispatch of the 14 `lambert.*` tools ([`ops`]).
+//! dispatch of the 14 `lambert.*` tools ([`ops`]),
+//! and the backfill that proposes front matter for PRDs that have none ([`backfill`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
 
+pub mod backfill;
 pub mod board;
 pub mod clock;
 pub mod config;
