@@ -1311,7 +1311,7 @@ fn the_backfill_source_names_no_host_path_or_person() {
 
     for file in files {
         let text = fs::read_to_string(&file).unwrap().to_lowercase();
-        for forbidden in ["/users/", "hammer"] {
+        for forbidden in ["/users/", "~/.mother", "~/.nostromo", "/home/"] {
             assert!(
                 !text.contains(forbidden),
                 "{} contains {forbidden:?}",
