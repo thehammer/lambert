@@ -234,7 +234,6 @@ fn an_unknown_tool_is_unknown_tool() {
 fn each_tool_family_answers_not_implemented_naming_the_slice_it_lands_with() {
     let rig = Rig::new();
     let cases = [
-        ("lambert.node_update", json!({"node_id": "demo"}), "L6b"),
         ("lambert.backfill", json!({}), "L8c"),
     ];
     for (name, args, slice) in cases {
