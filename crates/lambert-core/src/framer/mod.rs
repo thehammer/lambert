@@ -329,6 +329,10 @@ pub trait FrameNotifier: Send + Sync {
 
 // framer: escalation (L9b)
 
+pub mod escalate;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake;
+
 // framer: proposal (L9c)
 
 // framer: loop (L9d)
