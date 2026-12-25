@@ -246,8 +246,11 @@ fn frame() -> Value {
     object(
         json!({
             "node_id": { "type": "string" },
-            "depth": { "type": "integer", "minimum": 0 },
-            "apply": { "type": "boolean" },
+            "depth": { "anyOf": [
+                { "type": "integer", "minimum": 1 },
+                { "const": "all" },
+            ] },
+            "apply": { "type": "string" },
             "apply_immediately": { "type": "boolean" },
         }),
         &["node_id"],

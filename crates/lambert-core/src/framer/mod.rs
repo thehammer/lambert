@@ -343,6 +343,9 @@ pub mod run;
 
 // framer: frame op (L9e)
 
+pub mod frame;
+pub use frame::{FrameEngine, FrameOutcome};
+
 // framer: lineage hooks (L9f)
 
 pub mod pressure;

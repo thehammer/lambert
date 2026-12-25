@@ -243,6 +243,29 @@ fn the_async_tools_are_not_supported_without_the_hosts_framer() {
     );
 }
 
+#[test]
+fn the_frame_descriptor_takes_a_proposal_id_and_a_depth_of_one_or_more_or_all() {
+    let rig = Rig::new();
+    for args in [
+        json!({"node_id": "demo", "depth": "all", "apply_immediately": true}),
+        json!({"node_id": "demo", "depth": 2}),
+        json!({"node_id": "demo", "apply": "some-run-id"}),
+    ] {
+        assert_eq!(
+            code_of(rig.call("lambert.frame", args)),
+            "not_supported",
+            "valid frame arguments pass the descriptor check"
+        );
+    }
+    for args in [
+        json!({"node_id": "demo", "depth": 0}),
+        json!({"node_id": "demo", "depth": "deep"}),
+        json!({"node_id": "demo", "apply": true}),
+    ] {
+        assert_eq!(code_of(rig.call("lambert.frame", args)), "invalid_args");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // target
 // ---------------------------------------------------------------------------

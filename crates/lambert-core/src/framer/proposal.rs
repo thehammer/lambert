@@ -95,6 +95,10 @@ pub struct Proposal {
     pub proposal_id: String,
     pub changeset: Changeset,
     pub summary: ProposalSummary,
+    /// The `reason` a node's history line carries when the proposal is
+    /// applied, by node id (a reframed failed task says which job failed).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub history_reasons: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -214,6 +218,7 @@ pub fn build(draft: &Draft, record: &RunRecord, parts: ProposalParts) -> Proposa
             replaced: parts.replaced,
             cost_usd: parts.cost_usd,
         },
+        history_reasons: BTreeMap::new(),
     }
 }
 
@@ -303,6 +308,9 @@ pub fn apply(
         let mut changeset = proposal.changeset.clone();
         restamp_updated(&mut changeset, now);
         let mut entries = history_for(&changeset, now, &by);
+        for entry in &mut entries {
+            entry.reason = proposal.history_reasons.get(&entry.node_id).cloned();
+        }
         entries.extend(proposal.summary.picks.iter().map(|p| {
             HistoryEntry::new(
                 now,
