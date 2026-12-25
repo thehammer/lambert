@@ -23,5 +23,9 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt", "macros", "time", "test-util"] }
 
 [features]
-# Test doubles for hosts and later slices; nothing in it yet.
+# Test doubles (`framer::fake`) for hosts and later slices.
 test-support = []
+
+[[test]]
+name = "framer_escalate"
+required-features = ["test-support"]
