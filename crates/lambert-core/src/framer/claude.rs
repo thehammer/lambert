@@ -213,9 +213,23 @@ fn parse<T: DeserializeOwned>(run: Result<RunOutput, RunnerError>) -> (f64, Resu
         .and_then(|e| e.total_cost_usd)
         .unwrap_or(0.0);
     let subtype = envelope.as_ref().ok().and_then(subtype_class);
+    let error_detail = envelope.as_ref().ok().and_then(|e| {
+        if e.is_error {
+            match &e.result {
+                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    });
     let failed = |class: String| {
         let class = match &subtype {
             Some(s) => format!("{class} ({s})"),
+            None => class,
+        };
+        let class = match &error_detail {
+            Some(detail) => format!("{class}: {detail}"),
             None => class,
         };
         (cost, Err(StepError::CliFailed(class)))

@@ -141,7 +141,7 @@ impl Request {
         if has("path") {
             if let Some(key) = CHILD_KEYS.iter().find(|k| has(k)) {
                 return Err(invalid(format!(
-                    "`{key}` is for a child; a root is created from `path` alone"
+                    "`{key}` is for a child — to register a new root node, use `lambert.register {{ path }}` instead of `node_create`"
                 )));
             }
             return Root::parse(engine, args, shared).map(Request::Root);
@@ -204,7 +204,7 @@ impl Root {
             return Err(ToolError::new(
                 "not_covered",
                 format!(
-                    "{} is not in docs/prds or .claude/prds under the lambert root",
+                    "{} is not in docs/prds or .claude/prds under the lambert root (PRD/goal files only — .claude/plans is for implementation plans, not registerable nodes)",
                     path.display()
                 ),
             ));
