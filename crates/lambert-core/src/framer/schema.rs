@@ -38,7 +38,14 @@ pub fn frame_node_schema() -> Value {
         }),
         &["kind", "what", "context", "options"],
     );
-    json!({ "type": "object", "oneOf": [task, decompose, fork] })
+    // oneOf at the top level of input_schema is rejected by the API; wrap it
+    // in a named property so oneOf is nested one level down.
+    json!({
+        "type": "object",
+        "properties": { "assessment": { "oneOf": [task, decompose, fork] } },
+        "required": ["assessment"],
+        "additionalProperties": false
+    })
 }
 
 /// Answer of `resolve`: `{ "resolutions": [ResolutionDraft…] }`. The array is
@@ -60,7 +67,14 @@ pub fn answer_schema() -> Value {
         json!({ "kind": kind("escalate"), "reason": string() }),
         &["kind", "reason"],
     );
-    json!({ "type": "object", "oneOf": [chose, escalate] })
+    // oneOf at the top level of input_schema is rejected by the API; wrap it
+    // in a named property so oneOf is nested one level down.
+    json!({
+        "type": "object",
+        "properties": { "answer": { "oneOf": [chose, escalate] } },
+        "required": ["answer"],
+        "additionalProperties": false
+    })
 }
 
 /// Answer of `pick`: a [`Pick`](super::Pick).

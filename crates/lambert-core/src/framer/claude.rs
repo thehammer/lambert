@@ -66,6 +66,18 @@ const PICK: StepKind = StepKind {
     header: "Pick between the options of the question in this input (step: pick).",
 };
 
+/// Wrapper structs that mirror the top-level property the schema adds around
+/// variants that use `oneOf` (the API rejects `oneOf` at the schema root).
+#[derive(Deserialize)]
+struct AssessmentWrapper {
+    assessment: Assessment,
+}
+
+#[derive(Deserialize)]
+struct AnswerWrapper {
+    answer: Answer,
+}
+
 /// The `resolve` answer as the schema wraps it.
 #[derive(Deserialize)]
 struct Resolutions {
@@ -179,7 +191,8 @@ impl ClaudeStepper {
 #[async_trait]
 impl FrameStepper for ClaudeStepper {
     async fn frame_node(&self, input: FrameInput) -> Result<Step<Assessment>, StepError> {
-        self.step(&FRAME_NODE, &input).await
+        let step: Step<AssessmentWrapper> = self.step(&FRAME_NODE, &input).await?;
+        Ok(Step { value: step.value.assessment, cost_usd: step.cost_usd })
     }
 
     async fn resolve(&self, input: ResolveInput) -> Result<Step<Vec<ResolutionDraft>>, StepError> {
@@ -191,7 +204,8 @@ impl FrameStepper for ClaudeStepper {
     }
 
     async fn answer(&self, input: AnswerInput) -> Result<Step<Answer>, StepError> {
-        self.step(&ANSWER, &input).await
+        let step: Step<AnswerWrapper> = self.step(&ANSWER, &input).await?;
+        Ok(Step { value: step.value.answer, cost_usd: step.cost_usd })
     }
 
     async fn pick(&self, input: PickInput) -> Result<Step<Pick>, StepError> {
