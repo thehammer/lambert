@@ -151,6 +151,7 @@ fn approach_draft() -> ApproachDraft {
             changes: vec!["a()".into()],
             uses: vec![],
         },
+        estimated_lines: 0,
     }
 }
 
@@ -352,7 +353,8 @@ fn every_step_input_serialises_to_json() {
             answer: "a".into(),
         }],
         feedback: vec!["be brief".into()],
-        task_max_files: 3,
+        max_production_files: 3,
+        max_estimated_lines: 200,
         may_fork: true,
         depth_left: None,
         history_summary: None,
@@ -439,7 +441,8 @@ fn a_stepper_and_a_notifier_can_be_shared_as_trait_objects() {
         failed_jobs: vec![],
         answers: vec![],
         feedback: vec![],
-        task_max_files: 3,
+        max_production_files: 3,
+        max_estimated_lines: 200,
         may_fork: false,
         depth_left: Some(1),
         history_summary: None,
@@ -656,13 +659,16 @@ fn the_gate_sees_a_created_child_until_an_edit_gives_it_a_trivial_shape() {
         node_touching(
             "demo.server.cache",
             "demo.server",
-            &["src/a.rs", "src/b.rs", "src/c.rs"],
+            &[
+                "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs",
+                "src/f.rs", "src/g.rs", "src/h.rs", "src/i.rs",
+            ],
         ),
         "",
     )
     .unwrap();
     let before = gate::check(d.node("demo.server.cache").unwrap(), false);
-    assert!(!before.passes, "three files is not trivial");
+    assert!(!before.passes, "nine files is not trivial");
 
     d.edit(
         "demo.server.cache",

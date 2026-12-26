@@ -455,6 +455,7 @@ fn approach(touches: &[&str]) -> Approach {
         constraints_read: vec!["cx".to_string()],
         committed_at: Stamp::Date(date(2026, 12, 22)),
         pick_reason: Vec::new(),
+        estimated_lines: 0,
     }
 }
 

@@ -35,7 +35,7 @@ use common::{copy_fixture, job, pr_facts, pr_url, FakeSources, JobFactsExt};
 use lambert_core::clock::{rfc3339_central, FixedClock};
 use lambert_core::config::LambertSettings;
 use lambert_core::engine::{Engine, EngineConfig};
-use lambert_core::gate::TASK_MAX_FILES;
+use lambert_core::gate::MAX_PRODUCTION_FILES;
 use lambert_core::history::HistoryEntry;
 use lambert_core::ops::{call, OpContext, ToolError};
 use lambert_core::runs::RunRecord;
@@ -1185,12 +1185,14 @@ fn get_reports_the_task_file_limit_for_every_node_and_a_gate_report_for_a_task()
         &goal_text("cx.g", "ready", &approach_text("Split.", &["src/g/"], "cx")),
     );
     rig.put_task(Task::new("cx.g.ok"));
-    rig.put_task(Task::new("cx.g.wide").touches(&["a.rs", "b.rs", "c.rs"]));
+    rig.put_task(Task::new("cx.g.wide").touches(&[
+        "a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs", "h.rs", "i.rs",
+    ]));
 
     for id in ["cx", "cx.g", "cx.g.ok", "cx.g.wide"] {
         assert_eq!(
-            rig.get(id)["gate"]["task_max_files"],
-            json!(TASK_MAX_FILES),
+            rig.get(id)["gate"]["max_production_files"],
+            json!(MAX_PRODUCTION_FILES),
             "{id}"
         );
     }

@@ -320,6 +320,7 @@ fn record_pick(draft: &mut Draft, node_id: &str, pick: Pick) -> Result<(), StepE
             constraints_read: Vec::new(),
             committed_at: pick.at,
             pick_reason: Vec::new(),
+            estimated_lines: 0,
         });
     approach.pick_reason.push(pick);
     draft

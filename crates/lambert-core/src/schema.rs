@@ -154,6 +154,8 @@ pub struct Approach {
     pub constraints_read: Vec<String>,
     pub committed_at: Stamp,
     pub pick_reason: Vec<Pick>,
+    /// Estimated production lines changed (added + removed). 0 = not estimated.
+    pub estimated_lines: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

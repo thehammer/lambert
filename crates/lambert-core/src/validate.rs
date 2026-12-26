@@ -616,6 +616,10 @@ impl Checker {
             }
             Some(_) => self.invalid("approach.pick_reason", "must be a list"),
         }
+        let estimated_lines = match present(a, "estimated_lines") {
+            Some(serde_yaml::Value::Number(n)) => n.as_u64().unwrap_or(0) as u32,
+            _ => 0,
+        };
         Approach {
             summary,
             commits_to,
@@ -624,6 +628,7 @@ impl Checker {
             constraints_read,
             committed_at,
             pick_reason,
+            estimated_lines,
         }
     }
 

@@ -31,7 +31,7 @@ use common::{job, FakeSources, JobFactsExt};
 use lambert_core::clock::FixedClock;
 use lambert_core::config::LambertSettings;
 use lambert_core::engine::{Engine, EngineConfig};
-use lambert_core::gate::TASK_MAX_FILES;
+use lambert_core::gate::MAX_PRODUCTION_FILES;
 use lambert_core::ops::{call, OpContext, ToolError};
 use lambert_core::sources::{DocPrint, JobFacts, JobState, LinkSources, PrFacts};
 use lambert_core::validate::{split, Split};
@@ -1136,7 +1136,7 @@ fn a_task_touching_no_files_is_not_trivial() {
 #[test]
 fn a_task_touching_more_files_than_the_limit_is_not_trivial_and_the_detail_states_the_limit() {
     let rig = Rig::cx();
-    let files: Vec<String> = (0..=TASK_MAX_FILES)
+    let files: Vec<String> = (0..=MAX_PRODUCTION_FILES)
         .map(|i| format!("src/f{i}.rs"))
         .collect();
 
@@ -1154,9 +1154,9 @@ fn a_task_touching_more_files_than_the_limit_is_not_trivial_and_the_detail_state
         BTreeSet::from(["touches_count".to_string()])
     );
     let detail = failed_detail(&err, "touches_count");
-    assert!(detail.contains(&TASK_MAX_FILES.to_string()), "{detail}");
+    assert!(detail.contains(&MAX_PRODUCTION_FILES.to_string()), "{detail}");
     assert!(
-        detail.contains(&(TASK_MAX_FILES + 1).to_string()),
+        detail.contains(&(MAX_PRODUCTION_FILES + 1).to_string()),
         "{detail}"
     );
 }
@@ -1165,7 +1165,7 @@ fn a_task_touching_more_files_than_the_limit_is_not_trivial_and_the_detail_state
 fn a_task_may_touch_between_one_and_the_limit_files() {
     let rig = Rig::cx();
 
-    for n in 1..=TASK_MAX_FILES {
+    for n in 1..=MAX_PRODUCTION_FILES {
         let files: Vec<String> = (0..n).map(|i| format!("src/t{n}-{i}.rs")).collect();
         let answer = rig.create(with_approach(
             task_args("cx.core", &format!("cx.core.t{n}")),

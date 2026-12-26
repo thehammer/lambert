@@ -41,7 +41,7 @@ use crate::editor::YamlOut;
 use crate::engine::{set_updated_today, Engine, EngineError};
 use crate::events::schema::{EventRef, EventType};
 use crate::events::summarize::Summarizer;
-use crate::gate::{self, TASK_MAX_FILES};
+use crate::gate::{self, MAX_ESTIMATED_LINES, MAX_PRODUCTION_FILES};
 use crate::history::HistoryEntry;
 use crate::links::link_all;
 use crate::resolve::{self, NewNode, ResolutionPlan, ResolveKind, ResolveRequest};
@@ -555,7 +555,8 @@ impl Run<'_> {
                 failed_jobs: self.failed_jobs(d, node),
                 answers: st.answers.clone(),
                 feedback: st.feedback.clone(),
-                task_max_files: TASK_MAX_FILES,
+                max_production_files: MAX_PRODUCTION_FILES,
+                max_estimated_lines: MAX_ESTIMATED_LINES,
                 may_fork: true,
                 depth_left,
                 history_summary,
@@ -1582,6 +1583,7 @@ fn stored_approach(
                 .expect("rfc3339_central is RFC 3339"),
         ),
         pick_reason: prior.map(|p| p.pick_reason.clone()).unwrap_or_default(),
+        estimated_lines: a.estimated_lines,
     }
 }
 

@@ -281,6 +281,7 @@ impl ApproachArg {
                 Stamp::At(at)
             }),
             pick_reason: Vec::new(),
+            estimated_lines: 0,
         }
     }
 }

@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 
 use crate::clock::rfc3339_central;
 use crate::conflicts::conflicts;
-use crate::gate::{self, TASK_MAX_FILES};
+use crate::gate::{self, MAX_PRODUCTION_FILES};
 use crate::history::HistoryEntry;
 use crate::links::Links;
 use crate::scan::{NodeFile, Unregistered};
@@ -270,7 +270,7 @@ fn context(tree: &Tree, id: &str, node: &Node) -> Value {
 // The limit is shown for every node; the report only for a task.
 fn gate_block(file: &NodeFile) -> Value {
     let mut block = Map::new();
-    block.insert("task_max_files".into(), json!(TASK_MAX_FILES));
+    block.insert("max_production_files".into(), json!(MAX_PRODUCTION_FILES));
     if file.node.grain == Grain::Task {
         let report = gate::check(&file.node, file.body_has_open_question);
         block.insert("report".into(), to_value(&report));

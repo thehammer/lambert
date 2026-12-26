@@ -140,7 +140,8 @@ pub struct FrameInput {
     pub failed_jobs: Vec<FailedJob>,
     pub answers: Vec<AnsweredQuestion>,
     pub feedback: Vec<String>,
-    pub task_max_files: usize,
+    pub max_production_files: usize,
+    pub max_estimated_lines: u32,
     pub may_fork: bool,
     /// Levels left to frame; `None` means all.
     pub depth_left: Option<u32>,
@@ -190,6 +191,8 @@ pub struct ApproachDraft {
     pub commits_to: Vec<String>,
     pub touches: Vec<String>,
     pub interfaces: InterfacesDraft,
+    #[serde(default)]
+    pub estimated_lines: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

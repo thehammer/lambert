@@ -17,7 +17,8 @@ exactly one of the three `kind`s.
 - `answers`: questions already put to a parent framer, the operator or a pick
   step, with their answers.
 - `feedback`: why the loop refused your previous answer for this node.
-- `task_max_files`: the most files a task may touch.
+- `max_production_files`: the most production files a task may touch (test files excluded).
+- `max_estimated_lines`: the most estimated lines a task may change across all production files.
 - `may_fork`: whether you may answer with a fork.
 - `depth_left`: how many levels the run will still frame below this one
   (`null` means all). It does not change how you frame this node.
@@ -27,9 +28,15 @@ exactly one of the three `kind`s.
 ## Choosing
 
 1. **Task** when the node passes the gate honestly: one behaviour, one agent
-   session, at most `task_max_files` files, nothing left to find out. Return
-   `approach` (with `summary`, `commits_to`, `touches`, `interfaces`) and
-   `done_when`. Read the files you list in `touches` first.
+   session, at most `max_production_files` production files, estimated changes
+   at most `max_estimated_lines` lines (production files only; test files do
+   not count toward either limit), nothing left to find out. Return `approach`
+   (with `summary`, `commits_to`, `touches`, `interfaces`, `estimated_lines`)
+   and `done_when`. Read the files you list in `touches` first.
+   - List ALL files you will touch in `touches`, including test files.
+   - `estimated_lines`: estimate total lines added + removed across production
+     files only (exclude test files). Be conservative — round up. Omit only
+     when genuinely impossible to estimate (defaults to 0, skipping the check).
 2. **Decompose** when it cannot. Return `children`, and an `approach` for the
    node itself when it makes a decision its children must share (otherwise
    `null`). Each child has:

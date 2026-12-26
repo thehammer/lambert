@@ -1,6 +1,6 @@
 //! The trivial gate, stated as tests: a node is a task only when it has a
-//! committed approach, touches one or two files, has one short done-when, and
-//! has nothing left open.
+//! committed approach, touches ≤ 8 production files with ≤ 200 estimated
+//! lines, has one short done-when, and has nothing left open.
 //!
 //! Nodes are built by parsing a valid task and then changing the one field
 //! under test. Some states the gate must refuse (an empty summary, a two-line
@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use lambert_core::gate::{check, GateReport, TASK_MAX_FILES};
+use lambert_core::gate::{check, is_test_file, GateReport, MAX_ESTIMATED_LINES, MAX_PRODUCTION_FILES};
 use lambert_core::scan::Repository;
 use lambert_core::schema::Node;
 use lambert_core::validate::parse;
@@ -96,12 +96,17 @@ fn failed(report: &GateReport) -> Vec<&'static str> {
 }
 
 // ---------------------------------------------------------------------------
-// The limit
+// The limits
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_task_may_touch_at_most_two_files() {
-    assert_eq!(TASK_MAX_FILES, 2);
+fn a_task_may_touch_at_most_eight_production_files() {
+    assert_eq!(MAX_PRODUCTION_FILES, 8);
+}
+
+#[test]
+fn the_estimated_lines_limit_is_two_hundred() {
+    assert_eq!(MAX_ESTIMATED_LINES, 200);
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +127,7 @@ fn every_report_carries_all_four_tests_in_the_same_order() {
     empty.done_when = None;
     let nodes = [
         task(),
-        with_touches(9),
+        with_touches(10),
         with_blocked_on(&["operator"]),
         empty,
     ];
@@ -136,7 +141,7 @@ fn every_report_carries_all_four_tests_in_the_same_order() {
 
 #[test]
 fn every_test_in_a_report_explains_itself_whether_it_passes_or_fails() {
-    for report in [check(&task(), false), check(&with_touches(9), true)] {
+    for report in [check(&task(), false), check(&with_touches(10), true)] {
         for t in &report.tests {
             assert!(!t.detail.trim().is_empty(), "{} has no detail", t.test);
         }
@@ -178,9 +183,9 @@ fn a_node_with_no_approach_and_a_two_line_done_when_and_blocked_on_the_operator_
 }
 
 #[test]
-fn a_node_with_three_touches_a_two_line_done_when_and_blocked_on_the_operator_fails_the_other_three_tests_too(
+fn a_node_with_too_many_touches_a_two_line_done_when_and_blocked_on_the_operator_fails_the_other_three_tests_too(
 ) {
-    let mut node = with_touches(3);
+    let mut node = with_touches(9);
     node.done_when = Some("first thing\nsecond thing".to_string());
     node.blocked_on = vec!["operator".to_string()];
     let report = check(&node, true);
@@ -196,14 +201,14 @@ fn a_node_with_three_touches_a_two_line_done_when_and_blocked_on_the_operator_fa
 }
 
 #[test]
-fn the_touches_failure_states_the_one_to_two_limit() {
-    let report = check(&with_touches(3), false);
+fn the_touches_failure_states_the_one_to_eight_limit() {
+    let report = check(&with_touches(9), false);
     let d = detail(&report, "touches_count");
-    assert!(d.contains("1 to 2"), "detail was: {d}");
+    assert!(d.contains("1 to 8"), "detail was: {d}");
 
     let report = check(&with_touches(0), false);
     let d = detail(&report, "touches_count");
-    assert!(d.contains("1 to 2"), "detail was: {d}");
+    assert!(d.contains("1 to 8"), "detail was: {d}");
 }
 
 // ---------------------------------------------------------------------------
@@ -236,7 +241,7 @@ fn a_refusal_lists_every_failed_test_and_not_only_the_first() {
 
 #[test]
 fn a_refusal_lists_only_the_tests_that_failed() {
-    let refusal = check(&with_touches(3), false).refusal();
+    let refusal = check(&with_touches(9), false).refusal();
     let listed: Vec<&str> = refusal["failed"]
         .as_array()
         .unwrap()
@@ -292,7 +297,7 @@ fn an_approach_with_an_empty_summary_fails_approach_committed() {
 }
 
 // ---------------------------------------------------------------------------
-// touches_count
+// touches_count — production file count
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -301,8 +306,8 @@ fn a_task_that_touches_no_files_fails_touches_count() {
 }
 
 #[test]
-fn a_task_may_touch_one_or_two_files() {
-    for n in 1..=2 {
+fn a_task_may_touch_one_to_eight_production_files() {
+    for n in 1..=8 {
         assert!(
             outcome(&check(&with_touches(n), false), "touches_count"),
             "{n} touches"
@@ -311,8 +316,8 @@ fn a_task_may_touch_one_or_two_files() {
 }
 
 #[test]
-fn a_task_that_touches_three_or_more_files_fails_touches_count() {
-    for n in [3, 4, 5, 20] {
+fn a_task_that_touches_nine_or_more_production_files_fails_touches_count() {
+    for n in [9, 10, 20] {
         assert!(
             !outcome(&check(&with_touches(n), false), "touches_count"),
             "{n} touches"
@@ -325,6 +330,85 @@ fn a_node_with_no_approach_fails_touches_count() {
     let mut node = task();
     node.approach = None;
     assert!(!outcome(&check(&node, false), "touches_count"));
+}
+
+// ---------------------------------------------------------------------------
+// touches_count — test file exclusion
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_files_do_not_count_toward_the_production_file_limit() {
+    let mut node = task();
+    node.approach.as_mut().unwrap().touches = vec![
+        "src/a.rs".to_string(),
+        "tests/a_test.rs".to_string(),
+    ];
+    assert!(outcome(&check(&node, false), "touches_count"));
+}
+
+#[test]
+fn eight_production_files_plus_test_files_passes() {
+    let mut node = task();
+    let mut touches: Vec<String> = (0..8).map(|i| format!("src/f{i}.rs")).collect();
+    touches.push("tests/foo_test.rs".to_string());
+    touches.push("src/foo_test.rs".to_string());
+    node.approach.as_mut().unwrap().touches = touches;
+    assert!(outcome(&check(&node, false), "touches_count"));
+}
+
+#[test]
+fn nine_production_files_even_with_test_files_fails() {
+    let mut node = task();
+    let mut touches: Vec<String> = (0..9).map(|i| format!("src/f{i}.rs")).collect();
+    touches.push("tests/foo_test.rs".to_string());
+    node.approach.as_mut().unwrap().touches = touches;
+    assert!(!outcome(&check(&node, false), "touches_count"));
+}
+
+#[test]
+fn is_test_file_matches_common_patterns() {
+    assert!(is_test_file("src/foo_test.rs"));
+    assert!(is_test_file("tests/foo.rs"));
+    assert!(is_test_file("src/foo.test.ts"));
+    assert!(is_test_file("src/foo.spec.ts"));
+    assert!(is_test_file("src/__tests__/foo.ts"));
+    assert!(is_test_file("test_foo.py"));
+    assert!(!is_test_file("src/foo.rs"));
+    assert!(!is_test_file("src/testing.rs"));
+    assert!(!is_test_file("src/contest.rs"));
+}
+
+// ---------------------------------------------------------------------------
+// touches_count — estimated lines
+// ---------------------------------------------------------------------------
+
+#[test]
+fn estimated_lines_zero_skips_the_line_check() {
+    let mut node = task();
+    node.approach.as_mut().unwrap().estimated_lines = 0;
+    assert!(outcome(&check(&node, false), "touches_count"));
+}
+
+#[test]
+fn estimated_lines_at_limit_passes_touches_count() {
+    let mut node = task();
+    node.approach.as_mut().unwrap().estimated_lines = 200;
+    assert!(outcome(&check(&node, false), "touches_count"));
+}
+
+#[test]
+fn estimated_lines_over_limit_fails_touches_count() {
+    let mut node = task();
+    node.approach.as_mut().unwrap().estimated_lines = 201;
+    assert!(!outcome(&check(&node, false), "touches_count"));
+}
+
+#[test]
+fn estimated_lines_failure_detail_names_the_limit() {
+    let mut node = task();
+    node.approach.as_mut().unwrap().estimated_lines = 201;
+    let d = detail(&check(&node, false), "touches_count");
+    assert!(d.contains("200"), "detail was: {d}");
 }
 
 // ---------------------------------------------------------------------------

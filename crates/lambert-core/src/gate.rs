@@ -8,10 +8,16 @@ use serde_json::{json, Value};
 
 use crate::schema::Node;
 
-/// The most files a task may touch. The limit is stated in four places: this
-/// constant, its test (`tests/gate.rs`), the PRD's definition of a task, and
-/// the framer prompt. Change all four together.
-pub const TASK_MAX_FILES: usize = 2;
+/// The most production (non-test) files a task may touch.
+/// A file is a test file when its path matches common test-file patterns;
+/// test files do not count against this limit or against `MAX_ESTIMATED_LINES`.
+/// The limit is stated in four places: this constant, `tests/gate.rs`, the
+/// PRD's definition of a task, and the framer prompt. Change all four together.
+pub const MAX_PRODUCTION_FILES: usize = 8;
+
+/// The most estimated production lines a task may change. A task whose
+/// `approach.estimated_lines` is 0 (not estimated) is not checked.
+pub const MAX_ESTIMATED_LINES: u32 = 200;
 
 /// The longest `done_when` a task may carry, in characters.
 const DONE_WHEN_MAX_CHARS: usize = 240;
@@ -24,7 +30,7 @@ pub struct GateTest {
     pub detail: String,
 }
 
-/// The outcome of all four gate tests.
+/// The outcome of all gate tests.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GateReport {
     pub passes: bool,
@@ -70,6 +76,32 @@ fn result(test: &'static str, problem: Option<String>, ok_detail: &str) -> GateT
     }
 }
 
+/// True when `path` looks like a test file by common naming conventions.
+/// Test files are excluded from both the production-file count and the
+/// estimated-lines check.
+pub fn is_test_file(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    // Directory-based: path segments named "tests", "test", "spec", or "__tests__"
+    for segment in lower.split('/') {
+        if matches!(segment, "tests" | "test" | "spec" | "__tests__") {
+            return true;
+        }
+    }
+    // Filename-based patterns
+    let name = lower.rsplit('/').next().unwrap_or(&lower);
+    name.ends_with("_test.rs")
+        || name.ends_with("_test.go")
+        || name.ends_with("_test.py")
+        || name.ends_with("_spec.rb")
+        || name.ends_with(".test.ts")
+        || name.ends_with(".spec.ts")
+        || name.ends_with(".test.tsx")
+        || name.ends_with(".spec.tsx")
+        || name.ends_with(".test.js")
+        || name.ends_with(".spec.js")
+        || name.starts_with("test_")
+}
+
 // `committed_at` is mandatory whenever an approach exists, so a present
 // approach is a committed one.
 fn approach_committed(node: &Node) -> GateTest {
@@ -81,14 +113,36 @@ fn approach_committed(node: &Node) -> GateTest {
     result("approach_committed", problem, "an approach is committed")
 }
 
+/// Checks both production-file count and estimated-line count. Test files are
+/// excluded. `estimated_lines == 0` means "not estimated" and skips the line check.
 fn touches_count(node: &Node) -> GateTest {
-    let n = node.approach.as_ref().map_or(0, |a| a.touches.len());
-    let detail = format!("touches lists {n} files; a task may touch 1 to {TASK_MAX_FILES}");
-    GateTest {
-        test: "touches_count",
-        ok: (1..=TASK_MAX_FILES).contains(&n),
-        detail,
+    let approach = match &node.approach {
+        Some(a) => a,
+        None => {
+            let detail =
+                format!("0 production files; a task must touch 1 to {MAX_PRODUCTION_FILES}");
+            return GateTest { test: "touches_count", ok: false, detail };
+        }
+    };
+    let (prod, _test): (Vec<_>, Vec<_>) =
+        approach.touches.iter().partition(|p| !is_test_file(p));
+    let n = prod.len();
+    let est = approach.estimated_lines;
+
+    if !(1..=MAX_PRODUCTION_FILES).contains(&n) {
+        let detail =
+            format!("{n} production files; a task may touch 1 to {MAX_PRODUCTION_FILES}");
+        return GateTest { test: "touches_count", ok: false, detail };
     }
+    if est > 0 && est > MAX_ESTIMATED_LINES {
+        let detail = format!("estimated {est} production lines; limit is {MAX_ESTIMATED_LINES}");
+        return GateTest { test: "touches_count", ok: false, detail };
+    }
+    let detail = match est {
+        0 => format!("{n} production files"),
+        _ => format!("{n} production files, ~{est} lines estimated"),
+    };
+    GateTest { test: "touches_count", ok: true, detail }
 }
 
 fn one_done_when(node: &Node) -> GateTest {

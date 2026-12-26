@@ -17,7 +17,7 @@ use std::path::Path;
 use chrono::{TimeZone, Utc};
 use common::{job, FakeSources, JobFactsExt};
 use lambert_core::conflicts::conflicts;
-use lambert_core::gate::{check, TASK_MAX_FILES};
+use lambert_core::gate::{check, MAX_PRODUCTION_FILES};
 use lambert_core::history::HistoryEntry;
 use lambert_core::links::{link_all, Links};
 use lambert_core::render::{
@@ -696,13 +696,17 @@ fn a_tasks_gate_states_the_file_limit_and_carries_the_gate_report() {
     let e = env(vec![
         goal("cx.g", "ready", &approach("Split.", &["src/g/"])),
         task("cx.g.ok", "ready", ""),
-        task_touching("cx.g.wide", "ready", &["a.rs", "b.rs", "c.rs"], ""),
+        task_touching(
+            "cx.g.wide",
+            "ready",
+            &["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs", "h.rs", "i.rs"],
+            "",
+        ),
     ]);
-    assert_eq!(TASK_MAX_FILES, 2);
     for id in ["cx.g.ok", "cx.g.wide"] {
         let out = node_json(input(&e, id, &e.none));
         let f = e.tree.node(id).unwrap();
-        assert_eq!(out["gate"]["task_max_files"], 2, "{id}");
+        assert_eq!(out["gate"]["max_production_files"], MAX_PRODUCTION_FILES, "{id}");
         assert_eq!(
             out["gate"]["report"],
             serde_json::to_value(check(&f.node, f.body_has_open_question)).unwrap(),
@@ -719,7 +723,7 @@ fn a_tasks_gate_states_the_file_limit_and_carries_the_gate_report() {
 fn a_goals_gate_states_the_limit_but_has_no_report() {
     let e = env(small_tree());
     let out = node_json(input(&e, "cx.g", &e.none));
-    assert_eq!(out["gate"]["task_max_files"], 2);
+    assert_eq!(out["gate"]["max_production_files"], MAX_PRODUCTION_FILES);
     let report = out["gate"].get("report").unwrap_or(&Value::Null);
     assert!(report.is_null(), "{out}");
 }

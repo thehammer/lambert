@@ -1016,6 +1016,7 @@ fn parse_approach(
                 .expect("rfc3339_central is RFC 3339"),
         ),
         pick_reason: old.map(|a| a.pick_reason.clone()).unwrap_or_default(),
+        estimated_lines: 0,
     })
 }
 

@@ -355,5 +355,6 @@ fn parse_approach(value: &Value, now: DateTime<Utc>) -> Result<Approach, ToolErr
         constraints_read: strings(obj, "constraints_read")?,
         committed_at: stamp(obj)?,
         pick_reason: picks,
+        estimated_lines: 0,
     })
 }
