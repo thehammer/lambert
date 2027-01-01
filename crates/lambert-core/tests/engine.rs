@@ -30,7 +30,7 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use common::{copy_fixture, job, pr_facts, pr_url, FakeSources, JobFactsExt};
+use common::{copy_fixture, job, pr_facts, pr_url, FakeSources, JobFactsExt, PrFactsExt};
 use lambert_core::clock::FixedClock;
 use lambert_core::config::LambertSettings;
 use lambert_core::editor::YamlOut;
@@ -39,7 +39,7 @@ use lambert_core::events::schema::EventType;
 use lambert_core::history::HistoryEntry;
 use lambert_core::scan::{Repository, UnregisteredReason};
 use lambert_core::schema::{Priority, Status};
-use lambert_core::sources::{DocPrint, JobFacts, JobState, LinkSources, PrFacts, PrStatus};
+use lambert_core::sources::{DocPrint, JobFacts, JobState, Landed, LinkSources, PrFacts, PrStatus};
 use lambert_core::status::Reason;
 use lambert_core::write::{Changeset, FileOp, KeyEdit};
 use tempfile::TempDir;
@@ -1380,4 +1380,208 @@ fn a_write_whose_history_cannot_be_recorded_says_the_write_was_applied() {
     assert!(fs::read_to_string(&docs)
         .unwrap()
         .contains("done_when: Revised"));
+}
+
+// ---------------------------------------------------------------------------
+// Done means on the default branch: write-back
+// ---------------------------------------------------------------------------
+
+const BOARD_TASKS: [&str; 5] = [
+    "demo.server.api",
+    "demo.server.store",
+    "demo.client",
+    "demo.docs",
+    "demo.plain",
+];
+
+fn off_main() -> Landed {
+    Landed::No {
+        branch: Some("feature/base".to_string()),
+    }
+}
+
+fn unsure() -> Landed {
+    Landed::Unknown {
+        why: "offline".to_string(),
+    }
+}
+
+/// Every board task has a succeeded job with a merged PR that landed as
+/// `landed(task id)` says; `None` leaves the task without a job.
+fn merged_board(landed: impl Fn(&str) -> Option<Landed>) -> FakeSources {
+    let mut sources = FakeSources::new();
+    for (i, id) in BOARD_TASKS.iter().enumerate() {
+        let Some(landed) = landed(id) else { continue };
+        let url = pr_url("owner/work", i as u32 + 1);
+        sources = sources
+            .with_job(
+                job(&format!("done-{i}"))
+                    .names_nodes(&[id])
+                    .state(JobState::Succeeded)
+                    .pr_url(&url),
+            )
+            .with_pr(pr_facts(&url, PrStatus::Merged).landed(landed));
+    }
+    sources
+}
+
+fn all_on_main() -> FakeSources {
+    merged_board(|_| Some(Landed::Yes))
+}
+
+fn only(target: &'static str, as_: Landed) -> FakeSources {
+    merged_board(move |id| {
+        Some(if id == target {
+            as_.clone()
+        } else {
+            Landed::Yes
+        })
+    })
+}
+
+/// A board whose tasks, `demo.server` and `demo` have all been written `done`.
+fn finished_board() -> Rig {
+    let rig = Rig::board();
+    untangle(&rig);
+    replace_in(
+        &rig.child("demo.empty"),
+        "status: ready",
+        "status: abandoned",
+    );
+    rig.view(&FakeSources::new());
+    rig.view(&all_on_main());
+    assert_eq!(file_status(&rig.child("demo.server.api")), "done");
+    assert_eq!(file_status(&rig.child("demo.server")), "done");
+    assert_eq!(file_status(&rig.prd("demo")), "done");
+    rig
+}
+
+fn remembered(rig: &Rig) -> BTreeMap<String, String> {
+    serde_json::from_slice(&fs::read(rig.state.path().join("derived-status.json")).unwrap())
+        .unwrap()
+}
+
+#[test]
+fn a_done_node_whose_merge_becomes_unknown_keeps_its_files_and_remembered_status() {
+    let mut rig = finished_board();
+    let files = dir_bytes(rig.root.path());
+    let unknown = only("demo.server.api", unsure());
+    let held = ["demo.server.api", "demo.server", "demo"];
+
+    for round in 0..3 {
+        if round == 2 {
+            rig.reopen();
+        }
+        let view = rig.view(&unknown);
+        assert_eq!(dir_bytes(rig.root.path()), files, "round {round}");
+        for id in held {
+            assert_eq!(
+                view.computed().node(id).unwrap().status,
+                Status::InProgress,
+                "{id} is not done while unknown"
+            );
+            assert!(!reasons(&view, id).contains(&Reason::StatusDrift), "{id}");
+            assert_eq!(remembered(&rig)[id], "done", "{id}");
+        }
+    }
+
+    rig.view(&all_on_main());
+    assert_eq!(dir_bytes(rig.root.path()), files);
+}
+
+#[test]
+fn a_held_back_node_is_written_once_when_the_merge_turns_out_to_be_off_main() {
+    let rig = finished_board();
+    rig.view(&only("demo.server.api", unsure()));
+    let ids = ["demo.server.api", "demo.server", "demo"];
+    let before: Vec<usize> = ids
+        .iter()
+        .map(|id| rig.lambert_history_of(id).len())
+        .collect();
+
+    let no = only("demo.server.api", off_main());
+    rig.view(&no);
+    assert_eq!(file_status(&rig.child("demo.server.api")), "in-progress");
+    assert_eq!(file_status(&rig.child("demo.server")), "in-progress");
+    assert_eq!(file_status(&rig.prd("demo")), "in-progress");
+    let files = dir_bytes(rig.root.path());
+    rig.view(&no);
+
+    assert_eq!(dir_bytes(rig.root.path()), files);
+    for (id, count) in ids.iter().zip(before) {
+        assert_eq!(rig.lambert_history_of(id).len(), count + 1, "{id}");
+    }
+    let words = [
+        "framing",
+        "ready",
+        "blocked",
+        "in-progress",
+        "done",
+        "abandoned",
+    ];
+    for (id, word) in remembered(&rig) {
+        assert!(words.contains(&word.as_str()), "{id}: {word}");
+    }
+}
+
+#[test]
+fn a_goal_that_is_also_not_done_for_a_certain_reason_is_written() {
+    for sibling in [Some(off_main()), None] {
+        let rig = finished_board();
+        let sources = merged_board(|id| match id {
+            "demo.server.api" => Some(unsure()),
+            "demo.server.store" => sibling.clone(),
+            _ => Some(Landed::Yes),
+        });
+
+        rig.view(&sources);
+
+        assert_eq!(file_status(&rig.child("demo.server.api")), "done");
+        assert_ne!(
+            file_status(&rig.child("demo.server.store")),
+            "done",
+            "{sibling:?}"
+        );
+        assert_eq!(file_status(&rig.child("demo.server")), "in-progress");
+        assert_eq!(file_status(&rig.prd("demo")), "in-progress");
+    }
+}
+
+#[test]
+fn a_remembered_done_from_an_earlier_engine_is_loaded_and_held_while_unknown() {
+    let mut rig = Rig::board();
+    untangle(&rig);
+    let path = rig.child("demo.docs");
+    replace_in(&path, "status: ready", "status: done");
+    fs::write(
+        rig.state.path().join("derived-status.json"),
+        r#"{"demo.docs": "done"}"#,
+    )
+    .unwrap();
+    rig.reopen();
+    let before = fs::read(&path).unwrap();
+
+    let view = rig.view(&only("demo.docs", unsure()));
+
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(remembered(&rig)["demo.docs"], "done");
+    assert!(!reasons(&view, "demo.docs").contains(&Reason::StatusDrift));
+}
+
+#[test]
+fn open_pr_urls_also_hold_merged_prs_not_known_to_be_on_main() {
+    let rig = Rig::board();
+    let (seven, nine) = client_pr_sources();
+    let sources = merged_board(|id| match id {
+        "demo.docs" => Some(off_main()),
+        "demo.plain" => Some(unsure()),
+        _ => Some(Landed::Yes),
+    })
+    .with_pr(pr_facts(&seven, PrStatus::Closed))
+    .with_pr(pr_facts(&nine, PrStatus::Merged));
+
+    assert_eq!(
+        rig.view(&sources).open_pr_urls(),
+        vec![pr_url("owner/work", 4), pr_url("owner/work", 5)]
+    );
 }

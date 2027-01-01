@@ -14,7 +14,7 @@ use crate::conflicts::conflicts;
 use crate::links::{LinkedVia, Links};
 use crate::scan::Location;
 use crate::schema::{Grain, Node, Priority, Stamp, Status};
-use crate::sources::{JobState, PrStatus};
+use crate::sources::{JobState, Landed, PrStatus};
 use crate::status::{
     latest_job, Computed, FrameRunState, FrameRunView, NodeComputed, Reason, SyncPlan,
 };
@@ -86,6 +86,8 @@ impl Default for Filters {
 /// - `job_failed` / `job_awaiting`: the latest job that is neither cancelled
 ///   nor unknown is failed / awaiting. A goal with children owns no job of its
 ///   own for this.
+/// - `merged_not_on_main`: a task whose merged work is known not to be on main
+///   (an unknown answer raises nothing, as it usually clears by itself).
 /// - `unresolved_conflict`: a goal's children collide with no resolution.
 /// - `approach_changed_upstream`: an approach the node read was committed
 ///   later than the node's own.
@@ -93,8 +95,8 @@ impl Default for Filters {
 ///   14 days.
 /// - `status_drift`: in the sync plan's drift; or a closed file status with a
 ///   live job; or a goal with children that a job's `Node:` line names.
-/// - `ready_to_ship`: an unframed root declared `in-progress` with a merged
-///   pull request, no live job and no open pull request.
+/// - `ready_to_ship`: an unframed root declared `in-progress` with a pull
+///   request merged on main, no live job and no open pull request.
 /// - `auto_decided`: a pick recorded at or after the node's approach commit.
 /// - `epoch_superseded`: the node's `lineage.epoch` is below its root's entry
 ///   in `epochs` (absent is 0). A node without `lineage` never carries it.
@@ -232,6 +234,10 @@ fn own_reasons(
         (Reason::JobFailed, latest_is(JobState::Failed)),
         (Reason::JobAwaiting, latest_is(JobState::Awaiting)),
         (
+            Reason::MergedNotOnMain,
+            node.grain == Grain::Task && matches!(c.not_done_because, Some(Landed::No { .. })),
+        ),
+        (
             Reason::UnresolvedConflict,
             conflicts(cx.tree, id).unresolved > 0,
         ),
@@ -312,7 +318,12 @@ fn is_ready_to_ship(cx: &Cx, node: &Node) -> bool {
         return false;
     };
     let has_pr = |status: PrStatus| links.prs.iter().any(|p| p.status == status);
-    has_pr(PrStatus::Merged) && !has_pr(PrStatus::Open)
+    // A hand-linked pull request that completes a task is itself on main, so
+    // this covers that case too.
+    let shipped = links.prs.iter().any(|p| {
+        p.status == PrStatus::Merged && p.facts.as_ref().is_some_and(|f| f.landed == Landed::Yes)
+    });
+    shipped && !has_pr(PrStatus::Open)
 }
 
 fn has_live_job(links: &Links, id: &str) -> bool {

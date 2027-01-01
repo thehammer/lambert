@@ -32,13 +32,13 @@ use std::collections::HashMap;
 use std::fs;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use common::{job, pr_facts, pr_url, FakeSources, JobFactsExt};
+use common::{job, pr_facts, pr_url, FakeSources, JobFactsExt, PrFactsExt};
 use lambert_core::board::{attention, matches, order, Depth, Filters};
 use lambert_core::conflicts::conflicts;
 use lambert_core::links::{link_all, Links};
 use lambert_core::scan::Repository;
 use lambert_core::schema::{Grain, Priority, Status};
-use lambert_core::sources::{JobFacts, JobState, PrStatus};
+use lambert_core::sources::{JobFacts, JobState, Landed, PrStatus};
 use lambert_core::status::{
     compute, sync_plan, Computed, FrameRunState, FrameRunView, Reason, SyncPlan,
 };
@@ -2102,4 +2102,68 @@ fn ordering_an_empty_list_or_a_single_node_is_a_no_op() {
     let scn = Scenario::roots(&[N::root_named("ra")], &[]);
     assert_eq!(ordered(&scn, &[], &[]), Vec::<String>::new());
     assert_eq!(ordered(&scn, &["ra"], &[]), sv(&["ra"]));
+}
+
+// ---------------------------------------------------------------------------
+// Merged, but not on the default branch
+// ---------------------------------------------------------------------------
+
+fn off_main() -> Landed {
+    Landed::No {
+        branch: Some("feature/base".to_string()),
+    }
+}
+
+fn unsure() -> Landed {
+    Landed::Unknown {
+        why: "offline".to_string(),
+    }
+}
+
+/// `cx.g.t`, whose succeeded job's PR merged and `landed` so.
+fn merged_task(landed: Landed) -> Scenario {
+    let done = jb("j1", JobState::Succeeded, day(21, 9)).pr_url(&pr_url_of(1));
+    Scenario::new(&[N::goal("cx.g"), N::task("cx.g.t").jobs(&["j1"])])
+        .host(host(vec![done]).with_pr(pr_facts(&pr_url_of(1), PrStatus::Merged).landed(landed)))
+}
+
+#[test]
+fn a_task_merged_off_main_carries_merged_not_on_main_and_so_do_its_goals() {
+    merged_task(off_main())
+        .attention()
+        .assert_carried_by(&["cx.g.t", "cx.g", "cx"], Reason::MergedNotOnMain);
+}
+
+#[test]
+fn a_task_on_main_or_not_known_to_be_carries_no_merged_not_on_main() {
+    for landed in [Landed::Yes, unsure()] {
+        merged_task(landed)
+            .attention()
+            .assert_not_carried_by(&["cx.g.t", "cx.g", "cx"], Reason::MergedNotOnMain);
+    }
+}
+
+#[test]
+fn a_task_completed_by_a_hand_linked_pr_no_longer_carries_merged_not_on_main() {
+    let done = jb("j1", JobState::Succeeded, day(21, 9)).pr_url(&pr_url_of(1));
+    let fake = host(vec![done])
+        .with_pr(pr_facts(&pr_url_of(1), PrStatus::Merged).landed(off_main()))
+        .with_pr(pr_facts(&pr_url_of(2), PrStatus::Merged));
+    Scenario::new(&[N::task("cx.t").jobs(&["j1"]).prs(&[&pr_ref(2)])])
+        .host(fake)
+        .attention()
+        .assert_not_carried_by(&["cx.t", "cx"], Reason::MergedNotOnMain);
+}
+
+#[test]
+fn an_unframed_root_is_not_ready_to_ship_on_a_merge_that_is_not_on_main() {
+    for landed in [off_main(), unsure()] {
+        let fake = FakeSources::new()
+            .with_pr(pr_facts(&pr_url_of(1), PrStatus::Merged).landed(landed.clone()));
+        let scn = Scenario::root(shippable_root(), &[]).host(fake);
+        assert!(
+            !scn.attention().has("cx", Reason::ReadyToShip),
+            "{landed:?}"
+        );
+    }
 }

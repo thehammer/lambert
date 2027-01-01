@@ -198,6 +198,9 @@ fn row_fields(
     row.insert("problems".into(), Value::Array(problems));
     if let Some(c) = c {
         insert_waits(&mut row, tree, c);
+        if let Some(why) = c.not_done_because.as_ref().and_then(|l| l.why_not_done()) {
+            row.insert("not_done_because".into(), json!(why));
+        }
     }
     row.insert(
         "operator_question".into(),
