@@ -236,6 +236,7 @@ fn approach(touches: &[&str]) -> ApproachDraft {
             changes: Vec::new(),
             uses: Vec::new(),
         },
+        estimated_lines: 40,
     }
 }
 

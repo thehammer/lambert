@@ -121,28 +121,42 @@ fn touches_count(node: &Node) -> GateTest {
         None => {
             let detail =
                 format!("0 production files; a task must touch 1 to {MAX_PRODUCTION_FILES}");
-            return GateTest { test: "touches_count", ok: false, detail };
+            return GateTest {
+                test: "touches_count",
+                ok: false,
+                detail,
+            };
         }
     };
-    let (prod, _test): (Vec<_>, Vec<_>) =
-        approach.touches.iter().partition(|p| !is_test_file(p));
+    let (prod, _test): (Vec<_>, Vec<_>) = approach.touches.iter().partition(|p| !is_test_file(p));
     let n = prod.len();
     let est = approach.estimated_lines;
 
     if !(1..=MAX_PRODUCTION_FILES).contains(&n) {
-        let detail =
-            format!("{n} production files; a task may touch 1 to {MAX_PRODUCTION_FILES}");
-        return GateTest { test: "touches_count", ok: false, detail };
+        let detail = format!("{n} production files; a task may touch 1 to {MAX_PRODUCTION_FILES}");
+        return GateTest {
+            test: "touches_count",
+            ok: false,
+            detail,
+        };
     }
-    if est > 0 && est > MAX_ESTIMATED_LINES {
+    if est > MAX_ESTIMATED_LINES {
         let detail = format!("estimated {est} production lines; limit is {MAX_ESTIMATED_LINES}");
-        return GateTest { test: "touches_count", ok: false, detail };
+        return GateTest {
+            test: "touches_count",
+            ok: false,
+            detail,
+        };
     }
     let detail = match est {
         0 => format!("{n} production files"),
         _ => format!("{n} production files, ~{est} lines estimated"),
     };
-    GateTest { test: "touches_count", ok: true, detail }
+    GateTest {
+        test: "touches_count",
+        ok: true,
+        detail,
+    }
 }
 
 fn one_done_when(node: &Node) -> GateTest {

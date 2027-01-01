@@ -67,9 +67,10 @@ loop checks them mechanically and refuses a task that fails any one.
 1. **An approach is committed.** `approach.summary` is non-empty and says how
    the work will be done, concretely enough that a sibling can tell whether it
    collides.
-2. **It touches few files.** `approach.touches` lists at least 1 and at most
-   `task_max_files` files, the number given in the input. The test file
-   counts: code plus its test is two files.
+2. **It is small.** `approach.touches` lists at least 1 and at most
+   `max_production_files` production files, the number given in the input, and
+   `approach.estimated_lines` stays within `max_estimated_lines`. Test files
+   count toward neither limit.
 3. **It does one thing.** `done_when` is exactly one behaviour in one short
    sentence, written so a person or a test can check it. The loop refuses it
    when it is longer than 240 characters, spans more than one line, contains

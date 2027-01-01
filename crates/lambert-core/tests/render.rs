@@ -699,14 +699,19 @@ fn a_tasks_gate_states_the_file_limit_and_carries_the_gate_report() {
         task_touching(
             "cx.g.wide",
             "ready",
-            &["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs", "h.rs", "i.rs"],
+            &[
+                "a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs", "h.rs", "i.rs",
+            ],
             "",
         ),
     ]);
     for id in ["cx.g.ok", "cx.g.wide"] {
         let out = node_json(input(&e, id, &e.none));
         let f = e.tree.node(id).unwrap();
-        assert_eq!(out["gate"]["max_production_files"], MAX_PRODUCTION_FILES, "{id}");
+        assert_eq!(
+            out["gate"]["max_production_files"], MAX_PRODUCTION_FILES,
+            "{id}"
+        );
         assert_eq!(
             out["gate"]["report"],
             serde_json::to_value(check(&f.node, f.body_has_open_question)).unwrap(),

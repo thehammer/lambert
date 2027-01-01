@@ -1029,7 +1029,10 @@ fn the_other_direction_of_that_pair_is_not_a_cycle_and_is_allowed() {
 fn a_merged_task_that_fails_the_trivial_gate_is_refused_as_not_trivial_naming_what_failed() {
     let rig = world();
     let mut new = new_task("rs.f.ab");
-    new["approach"]["touches"] = json!(["src/one.rs", "src/two.rs", "src/three.rs"]);
+    new["approach"]["touches"] = json!([
+        "src/1.rs", "src/2.rs", "src/3.rs", "src/4.rs", "src/5.rs", "src/6.rs", "src/7.rs",
+        "src/8.rs", "src/9.rs"
+    ]);
 
     let e = refused(
         &rig,

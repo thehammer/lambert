@@ -660,8 +660,8 @@ fn the_gate_sees_a_created_child_until_an_edit_gives_it_a_trivial_shape() {
             "demo.server.cache",
             "demo.server",
             &[
-                "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs",
-                "src/f.rs", "src/g.rs", "src/h.rs", "src/i.rs",
+                "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs", "src/g.rs",
+                "src/h.rs", "src/i.rs",
             ],
         ),
         "",

@@ -188,7 +188,7 @@ impl Rig {
                     "ready",
                     &format!(
                         "approach:\n  summary: Too wide.\n  commits_to: [one pass]\n  \
-                         touches: [src/x.rs, src/y.rs, src/z.rs]\n  interfaces:\n    \
+                         touches: [src/x.rs, src/y.rs, src/z.rs, src/x2.rs, src/y2.rs, src/z2.rs, src/x3.rs, src/y3.rs, src/z3.rs]\n  interfaces:\n    \
                          changes: []\n    uses: []\n  constraints_read: [h]\n  \
                          committed_at: 2026-12-05\n{}",
                         "done_when: Build it; test it\n"

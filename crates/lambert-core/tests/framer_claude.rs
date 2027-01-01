@@ -82,7 +82,8 @@ fn frame_input() -> FrameInput {
         failed_jobs: vec![],
         answers: vec![],
         feedback: vec!["Split the storage work out.".into()],
-        task_max_files: 3,
+        max_production_files: 3,
+        max_estimated_lines: 200,
         may_fork: true,
         depth_left: None,
         history_summary: None,
@@ -149,7 +150,9 @@ impl Kind {
         match self {
             Kind::Frame => task_value(),
             Kind::Resolve => resolutions_value(),
-            Kind::Answer => json!({"kind": "chose", "label": "a", "reason": "Fits."}),
+            Kind::Answer => {
+                json!({"answer": {"kind": "chose", "label": "a", "reason": "Fits."}})
+            }
             Kind::Pick => json!({"chose": "a", "rejected": ["b"], "reason": "Fits."}),
         }
     }
@@ -166,7 +169,7 @@ impl Kind {
 }
 
 fn task_value() -> Value {
-    json!({
+    json!({"assessment": {
         "kind": "task",
         "approach": {
             "summary": "Add the endpoint.",
@@ -175,7 +178,7 @@ fn task_value() -> Value {
             "interfaces": {"changes": [], "uses": []}
         },
         "done_when": "The endpoint answers."
-    })
+    }})
 }
 
 fn resolutions_value() -> Value {
@@ -373,17 +376,17 @@ async fn decompose_and_fork_assessments_decode() {
     runner.push_stdout(
         Some(0),
         &claude_json(
-            json!({"kind": "decompose", "children": [{
+            json!({"assessment": {"kind": "decompose", "children": [{
                 "suffix": "a", "title": "A", "grain": "task", "body": "Do a."
-            }]}),
+            }]}}),
             0.1,
         ),
     );
     runner.push_stdout(
         Some(0),
         &claude_json(
-            json!({"kind": "fork", "what": "Which?", "context": "Two fit.",
-                   "options": [{"label": "a", "summary": "A."}, {"label": "b", "summary": "B."}]}),
+            json!({"assessment": {"kind": "fork", "what": "Which?", "context": "Two fit.",
+                   "options": [{"label": "a", "summary": "A."}, {"label": "b", "summary": "B."}]}}),
             0.1,
         ),
     );
@@ -399,14 +402,14 @@ async fn answers_and_picks_decode_with_their_cost() {
     runner.push_stdout(
         Some(0),
         &claude_json(
-            json!({"kind": "chose", "label": "a", "reason": "Fits."}),
+            json!({"answer": {"kind": "chose", "label": "a", "reason": "Fits."}}),
             0.42,
         ),
     );
     runner.push_stdout(
         Some(0),
         &claude_json(
-            json!({"kind": "escalate", "reason": "Needs the operator."}),
+            json!({"answer": {"kind": "escalate", "reason": "Needs the operator."}}),
             0.42,
         ),
     );
@@ -572,6 +575,20 @@ async fn a_failed_attempt_with_no_cost_adds_nothing_to_the_retry() {
 }
 
 #[tokio::test]
+async fn a_non_zero_exit_with_an_error_envelope_shows_the_reason_as_one_short_line() {
+    let (runner, stepper) = rig();
+    let reason = format!("API Error: bad request\n{}", "x".repeat(400));
+    let out = error_envelope(0.1, &reason);
+    runner.push_stdout(Some(1), &out);
+    runner.push_stdout(Some(1), &out);
+    let err = stepper.frame_node(frame_input()).await.expect_err("fails");
+    let text = err.to_string();
+    assert!(text.contains("API Error: bad request x"), "{text}");
+    assert!(!text.contains('\n'), "{text}");
+    assert!(text.len() < 300, "{text}");
+}
+
+#[tokio::test]
 async fn the_model_text_never_appears_in_an_error() {
     let outputs = [
         json!({"type": "result", "is_error": false,
@@ -619,7 +636,7 @@ async fn every_prompt_states_the_read_only_rule() {
 #[tokio::test]
 async fn every_prompt_takes_the_file_limit_from_the_input_field_rather_than_hard_coding_it() {
     for (kind, p) in prompts().await {
-        assert_mentions(kind, &p, &["task_max_files"]);
+        assert_mentions(kind, &p, &["max_production_files"]);
         assert!(!p.contains("1 to 2"), "{kind:?}");
         assert!(!p.contains("at most 2 files"), "{kind:?}");
     }

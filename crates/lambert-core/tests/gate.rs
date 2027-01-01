@@ -9,7 +9,9 @@
 
 use std::path::Path;
 
-use lambert_core::gate::{check, is_test_file, GateReport, MAX_ESTIMATED_LINES, MAX_PRODUCTION_FILES};
+use lambert_core::gate::{
+    check, is_test_file, GateReport, MAX_ESTIMATED_LINES, MAX_PRODUCTION_FILES,
+};
 use lambert_core::scan::Repository;
 use lambert_core::schema::Node;
 use lambert_core::validate::parse;
@@ -339,10 +341,8 @@ fn a_node_with_no_approach_fails_touches_count() {
 #[test]
 fn test_files_do_not_count_toward_the_production_file_limit() {
     let mut node = task();
-    node.approach.as_mut().unwrap().touches = vec![
-        "src/a.rs".to_string(),
-        "tests/a_test.rs".to_string(),
-    ];
+    node.approach.as_mut().unwrap().touches =
+        vec!["src/a.rs".to_string(), "tests/a_test.rs".to_string()];
     assert!(outcome(&check(&node, false), "touches_count"));
 }
 

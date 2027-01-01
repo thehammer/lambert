@@ -18,7 +18,10 @@ use std::time::Duration;
 use lambert_core::framer::runner::{
     claude_json, FakeRunner, HeadlessRunner, RunOutput, RunSpec, RunnerError,
 };
-use lambert_core::framer::schema::{answer_schema, frame_node_schema, pick_schema, resolve_schema};
+use lambert_core::framer::schema::{
+    answer_schema as wrapped_answer_schema, frame_node_schema as wrapped_frame_node_schema,
+    pick_schema, resolve_schema,
+};
 use lambert_core::framer::{
     Answer, ApproachCommit, ApproachDraft, Assessment, ChildDraft, InterfacesDraft, NewNodeDraft,
     OptionDraft, Pick, ResolutionDraft, SemanticDraft,
@@ -230,7 +233,8 @@ fn approach_json() -> Value {
         "interfaces": {
             "changes": ["list() gains a page argument"],
             "uses": ["Cache::get"]
-        }
+        },
+        "estimated_lines": 40
     })
 }
 
@@ -243,6 +247,7 @@ fn approach_draft() -> ApproachDraft {
             changes: vec!["list() gains a page argument".into()],
             uses: vec!["Cache::get".into()],
         },
+        estimated_lines: 40,
     }
 }
 
@@ -696,9 +701,9 @@ async fn claude_json_is_what_a_fake_runner_hands_back_as_stdout() {
 #[test]
 fn every_schema_is_an_object_at_the_top_level() {
     for (name, schema) in [
-        ("frame_node", frame_node_schema()),
+        ("frame_node", wrapped_frame_node_schema()),
         ("resolve", resolve_schema()),
-        ("answer", answer_schema()),
+        ("answer", wrapped_answer_schema()),
         ("pick", pick_schema()),
     ] {
         assert_eq!(
@@ -706,6 +711,32 @@ fn every_schema_is_an_object_at_the_top_level() {
             "the {name} schema must be `type: object` at the top"
         );
     }
+}
+
+#[test]
+fn the_frame_node_and_answer_schemas_wrap_their_union_in_one_required_property() {
+    for (schema, property, example) in [
+        (wrapped_frame_node_schema(), "assessment", task_json()),
+        (wrapped_answer_schema(), "answer", chose_json()),
+    ] {
+        let wrapped = json!({ property: example });
+        assert_valid(&schema, &wrapped);
+        assert_invalid(&schema, &example);
+        assert_invalid(&schema, &json!({}));
+        assert_no_extras(&schema, &wrapped, &[""]);
+    }
+}
+
+/// The union inside the `assessment` wrapper, which is what an
+/// [`Assessment`] serialises to.
+fn frame_node_schema() -> Value {
+    wrapped_frame_node_schema()["properties"]["assessment"].clone()
+}
+
+/// The union inside the `answer` wrapper, which is what an [`Answer`]
+/// serialises to.
+fn answer_schema() -> Value {
+    wrapped_answer_schema()["properties"]["answer"].clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -1241,6 +1272,7 @@ fn every_assessment_the_rust_type_can_serialise_satisfies_the_frame_node_schema(
                 changes: vec![],
                 uses: vec![],
             },
+            estimated_lines: 40,
         },
         done_when: String::new(),
     };

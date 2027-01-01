@@ -9,8 +9,11 @@
 //! answer is held to the step's JSON Schema from [`super::schema`].
 //!
 //! A failed attempt is retried once and the cost of both attempts is summed.
-//! An error never carries the model's text: only a short class, an exit code,
-//! the CLI's own `subtype`, or a JSON path.
+//! An error carries a short class, an exit code, the CLI's own `subtype` or a
+//! JSON path. One addition: when the CLI exits non-zero with an error
+//! envelope, its `result` is added as one line of at most 200 characters, so
+//! the reason (an API error, say) is visible. On exit 0 no text from the
+//! envelope's `result` or the answer is ever carried.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -192,7 +195,10 @@ impl ClaudeStepper {
 impl FrameStepper for ClaudeStepper {
     async fn frame_node(&self, input: FrameInput) -> Result<Step<Assessment>, StepError> {
         let step: Step<AssessmentWrapper> = self.step(&FRAME_NODE, &input).await?;
-        Ok(Step { value: step.value.assessment, cost_usd: step.cost_usd })
+        Ok(Step {
+            value: step.value.assessment,
+            cost_usd: step.cost_usd,
+        })
     }
 
     async fn resolve(&self, input: ResolveInput) -> Result<Step<Vec<ResolutionDraft>>, StepError> {
@@ -205,7 +211,10 @@ impl FrameStepper for ClaudeStepper {
 
     async fn answer(&self, input: AnswerInput) -> Result<Step<Answer>, StepError> {
         let step: Step<AnswerWrapper> = self.step(&ANSWER, &input).await?;
-        Ok(Step { value: step.value.answer, cost_usd: step.cost_usd })
+        Ok(Step {
+            value: step.value.answer,
+            cost_usd: step.cost_usd,
+        })
     }
 
     async fn pick(&self, input: PickInput) -> Result<Step<Pick>, StepError> {
@@ -227,16 +236,13 @@ fn parse<T: DeserializeOwned>(run: Result<RunOutput, RunnerError>) -> (f64, Resu
         .and_then(|e| e.total_cost_usd)
         .unwrap_or(0.0);
     let subtype = envelope.as_ref().ok().and_then(subtype_class);
-    let error_detail = envelope.as_ref().ok().and_then(|e| {
-        if e.is_error {
-            match &e.result {
-                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                _ => None,
-            }
-        } else {
-            None
-        }
-    });
+    // The CLI's own reason (an API error, say), only when it exits non-zero:
+    // on exit 0, `result` may be the model's text.
+    let error_detail = envelope
+        .as_ref()
+        .ok()
+        .filter(|_| matches!(out.exit_code, Some(code) if code != 0))
+        .and_then(error_line);
     let failed = |class: String| {
         let class = match &subtype {
             Some(s) => format!("{class} ({s})"),
@@ -284,6 +290,19 @@ fn bad_json(what: &str, e: &serde_json::Error) -> StepError {
         e.line(),
         e.column()
     ))
+}
+
+/// The longest CLI error detail an error carries, in characters.
+const ERROR_DETAIL_MAX_CHARS: usize = 200;
+
+/// The `result` text of an error envelope, as one short line.
+fn error_line(envelope: &Envelope) -> Option<String> {
+    let Some(Value::String(text)) = &envelope.result else {
+        return None;
+    };
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (envelope.is_error && !line.is_empty())
+        .then(|| line.chars().take(ERROR_DETAIL_MAX_CHARS).collect())
 }
 
 /// The CLI's `subtype`, when it looks like a class name (`error_max_turns`)
