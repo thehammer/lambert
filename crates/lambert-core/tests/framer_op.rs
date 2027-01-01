@@ -308,9 +308,11 @@ fn approach(summary: &str, touches: &[&str]) -> ApproachDraft {
         commits_to: vec!["one pass".into()],
         touches: touches.iter().map(|t| t.to_string()).collect(),
         interfaces: InterfacesDraft {
+            creates: vec![],
             changes: Vec::new(),
             uses: Vec::new(),
         },
+        estimated_lines: 40,
     }
 }
 

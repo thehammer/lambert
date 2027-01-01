@@ -211,9 +211,11 @@ fn approach(touches: &[&str]) -> ApproachDraft {
         commits_to: vec!["one pass".into()],
         touches: touches.iter().map(|t| t.to_string()).collect(),
         interfaces: InterfacesDraft {
+            creates: vec![],
             changes: Vec::new(),
             uses: Vec::new(),
         },
+        estimated_lines: 40,
     }
 }
 
@@ -224,9 +226,26 @@ fn task(touches: &[&str]) -> Assessment {
     }
 }
 
-/// A task assessment that fails the gate (three files).
+/// One production file more than a task may touch.
+fn too_many_files() -> Vec<String> {
+    (0..=lambert_core::gate::MAX_PRODUCTION_FILES)
+        .map(|i| format!("src/f{i}.rs"))
+        .collect()
+}
+
+/// A task assessment that fails the gate.
 fn too_big_task() -> Assessment {
-    task(&["src/a.rs", "src/b.rs", "src/c.rs"])
+    let files = too_many_files();
+    task(&files.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// A task child that fails the gate.
+fn oversized_child(suffix: &str) -> ChildDraft {
+    let files = too_many_files();
+    task_on(
+        suffix,
+        &files.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
 }
 
 fn decompose(children: Vec<ChildDraft>) -> Assessment {
@@ -665,7 +684,8 @@ async fn the_first_step_sees_the_node_its_ancestors_its_siblings_and_its_childre
         "ready is not keepable"
     );
     assert_eq!(input["may_fork"], json!(true));
-    assert_eq!(input["task_max_files"], json!(2));
+    assert_eq!(input["max_production_files"], json!(8));
+    assert_eq!(input["max_estimated_lines"], json!(200));
     assert_eq!(input["answers"], json!([]));
     assert_eq!(input["feedback"], json!([]));
     assert_eq!(input["history_summary"], Value::Null);
@@ -1254,13 +1274,7 @@ async fn task_children_that_fail_the_gate_send_feedback_to_the_parents_step() {
     let rig = rig();
     let stepper = script(
         ScriptedStepper::new()
-            .on_frame_node(
-                "demo.server",
-                ok(decompose(vec![task_on(
-                    "big",
-                    &["src/a.rs", "src/b.rs", "src/c.rs"],
-                )])),
-            )
+            .on_frame_node("demo.server", ok(decompose(vec![oversized_child("big")])))
             .on_frame_node("demo.server", ok(decompose(vec![task_child("small")]))),
     );
 
@@ -1292,12 +1306,7 @@ async fn task_children_that_fail_the_gate_send_feedback_to_the_parents_step() {
 #[tokio::test]
 async fn task_children_that_never_pass_the_gate_fail_the_run() {
     let rig = rig();
-    let big = || {
-        ok(decompose(vec![task_on(
-            "big",
-            &["src/a.rs", "src/b.rs", "src/c.rs"],
-        )]))
-    };
+    let big = || ok(decompose(vec![oversized_child("big")]));
     let stepper = script(
         ScriptedStepper::new()
             .on_frame_node("demo.server", big())

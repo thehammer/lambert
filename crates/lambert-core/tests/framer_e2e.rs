@@ -132,7 +132,8 @@ impl Rig {
 
     /// Queue what the CLI prints for a `frame_node` step.
     fn push_step(&self, answer: Value) {
-        self.runner.push_stdout(Some(0), &claude_json(answer, 0.02));
+        self.runner
+            .push_stdout(Some(0), &claude_json(json!({ "assessment": answer }), 0.02));
     }
 
     /// Queue what the CLI prints for a summary.
@@ -203,6 +204,7 @@ fn task_child(suffix: &str, touches: &str) -> Value {
             "commits_to": ["one pass"],
             "touches": [touches],
             "interfaces": { "changes": [], "uses": [] },
+            "estimated_lines": 40,
         },
         "done_when": "The work is done.",
     })
@@ -229,6 +231,7 @@ fn task_answer(touches: &str) -> Value {
             "commits_to": ["one pass"],
             "touches": [touches],
             "interfaces": { "changes": [], "uses": [] },
+            "estimated_lines": 40,
         },
         "done_when": "The work is done.",
     })

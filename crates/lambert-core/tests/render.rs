@@ -699,14 +699,19 @@ fn a_tasks_gate_states_the_file_limit_and_carries_the_gate_report() {
         task_touching(
             "cx.g.wide",
             "ready",
-            &["a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs", "h.rs", "i.rs"],
+            &[
+                "a.rs", "b.rs", "c.rs", "d.rs", "e.rs", "f.rs", "g.rs", "h.rs", "i.rs",
+            ],
             "",
         ),
     ]);
     for id in ["cx.g.ok", "cx.g.wide"] {
         let out = node_json(input(&e, id, &e.none));
         let f = e.tree.node(id).unwrap();
-        assert_eq!(out["gate"]["max_production_files"], MAX_PRODUCTION_FILES, "{id}");
+        assert_eq!(
+            out["gate"]["max_production_files"], MAX_PRODUCTION_FILES,
+            "{id}"
+        );
         assert_eq!(
             out["gate"]["report"],
             serde_json::to_value(check(&f.node, f.body_has_open_question)).unwrap(),
@@ -717,6 +722,33 @@ fn a_tasks_gate_states_the_file_limit_and_carries_the_gate_report() {
     assert_eq!(ok["gate"]["report"]["passes"], true);
     let wide = node_json(input(&e, "cx.g.wide", &e.none));
     assert_eq!(wide["gate"]["report"]["passes"], false);
+}
+
+#[test]
+fn an_unestimated_tasks_gate_report_warns_not_estimated_and_an_estimated_ones_does_not() {
+    let sized = format!(
+        "{}  estimated_lines: 40\ndone_when: The probe is done.\n",
+        approach("Do the probe work in one pass.", &["src/sized.rs"])
+    );
+    let e = env(vec![
+        goal("cx.g", "ready", &approach("Split.", &["src/g/"])),
+        task("cx.g.bare", "ready", ""),
+        (
+            "cx.g.sized".to_string(),
+            text("cx.g.sized", "task", "ready", Some("cx.g"), &sized),
+        ),
+    ]);
+
+    let bare = node_json(input(&e, "cx.g.bare", &e.none));
+    assert_eq!(
+        bare["gate"]["report"]["warnings"],
+        json!(["not estimated"]),
+        "{bare}"
+    );
+    let sized = node_json(input(&e, "cx.g.sized", &e.none));
+    let report = &sized["gate"]["report"];
+    assert_eq!(report["passes"], true, "{sized}");
+    assert!(report.get("warnings").is_none(), "{sized}");
 }
 
 #[test]

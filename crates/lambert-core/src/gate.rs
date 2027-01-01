@@ -6,7 +6,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::schema::Node;
+use crate::schema::{Grain, Node};
 
 /// The most production (non-test) files a task may touch.
 /// A file is a test file when its path matches common test-file patterns;
@@ -35,6 +35,9 @@ pub struct GateTest {
 pub struct GateReport {
     pub passes: bool,
     pub tests: Vec<GateTest>,
+    /// What is worth knowing but does not fail the gate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl GateReport {
@@ -62,9 +65,18 @@ pub fn check(node: &Node, body_has_open_question: bool) -> GateReport {
         one_done_when(node),
         nothing_open(node, body_has_open_question),
     ];
+    let unestimated = node.grain == Grain::Task
+        && node
+            .approach
+            .as_ref()
+            .is_some_and(|a| a.estimated_lines == 0);
     GateReport {
         passes: tests.iter().all(|t| t.ok),
         tests,
+        warnings: unestimated
+            .then(|| "not estimated".to_string())
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -121,28 +133,42 @@ fn touches_count(node: &Node) -> GateTest {
         None => {
             let detail =
                 format!("0 production files; a task must touch 1 to {MAX_PRODUCTION_FILES}");
-            return GateTest { test: "touches_count", ok: false, detail };
+            return GateTest {
+                test: "touches_count",
+                ok: false,
+                detail,
+            };
         }
     };
-    let (prod, _test): (Vec<_>, Vec<_>) =
-        approach.touches.iter().partition(|p| !is_test_file(p));
+    let (prod, _test): (Vec<_>, Vec<_>) = approach.touches.iter().partition(|p| !is_test_file(p));
     let n = prod.len();
     let est = approach.estimated_lines;
 
     if !(1..=MAX_PRODUCTION_FILES).contains(&n) {
-        let detail =
-            format!("{n} production files; a task may touch 1 to {MAX_PRODUCTION_FILES}");
-        return GateTest { test: "touches_count", ok: false, detail };
+        let detail = format!("{n} production files; a task may touch 1 to {MAX_PRODUCTION_FILES}");
+        return GateTest {
+            test: "touches_count",
+            ok: false,
+            detail,
+        };
     }
-    if est > 0 && est > MAX_ESTIMATED_LINES {
+    if est > MAX_ESTIMATED_LINES {
         let detail = format!("estimated {est} production lines; limit is {MAX_ESTIMATED_LINES}");
-        return GateTest { test: "touches_count", ok: false, detail };
+        return GateTest {
+            test: "touches_count",
+            ok: false,
+            detail,
+        };
     }
     let detail = match est {
         0 => format!("{n} production files"),
         _ => format!("{n} production files, ~{est} lines estimated"),
     };
-    GateTest { test: "touches_count", ok: true, detail }
+    GateTest {
+        test: "touches_count",
+        ok: true,
+        detail,
+    }
 }
 
 fn one_done_when(node: &Node) -> GateTest {

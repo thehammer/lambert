@@ -33,10 +33,13 @@ exactly one of the three `kind`s.
    not count toward either limit), nothing left to find out. Return `approach`
    (with `summary`, `commits_to`, `touches`, `interfaces`, `estimated_lines`)
    and `done_when`. Read the files you list in `touches` first.
+   - `interfaces` holds three lists of names: `creates` is a name this task
+     makes that does not exist yet, `changes` is an existing name it alters,
+     and `uses` is a name it needs from elsewhere.
    - List ALL files you will touch in `touches`, including test files.
    - `estimated_lines`: estimate total lines added + removed across production
-     files only (exclude test files). Be conservative — round up. Omit only
-     when genuinely impossible to estimate (defaults to 0, skipping the check).
+     files only (exclude test files). Be conservative — round up. A task must
+     give an estimate above 0; only a goal's approach may answer 0.
 2. **Decompose** when it cannot. Return `children`, and an `approach` for the
    node itself when it makes a decision its children must share (otherwise
    `null`). Each child has:

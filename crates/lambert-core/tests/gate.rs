@@ -9,7 +9,9 @@
 
 use std::path::Path;
 
-use lambert_core::gate::{check, is_test_file, GateReport, MAX_ESTIMATED_LINES, MAX_PRODUCTION_FILES};
+use lambert_core::gate::{
+    check, is_test_file, GateReport, MAX_ESTIMATED_LINES, MAX_PRODUCTION_FILES,
+};
 use lambert_core::scan::Repository;
 use lambert_core::schema::Node;
 use lambert_core::validate::parse;
@@ -339,10 +341,8 @@ fn a_node_with_no_approach_fails_touches_count() {
 #[test]
 fn test_files_do_not_count_toward_the_production_file_limit() {
     let mut node = task();
-    node.approach.as_mut().unwrap().touches = vec![
-        "src/a.rs".to_string(),
-        "tests/a_test.rs".to_string(),
-    ];
+    node.approach.as_mut().unwrap().touches =
+        vec!["src/a.rs".to_string(), "tests/a_test.rs".to_string()];
     assert!(outcome(&check(&node, false), "touches_count"));
 }
 
@@ -628,4 +628,48 @@ fn a_goal_with_no_approach_and_no_done_when_is_not_a_task() {
         failed(&report),
         vec!["approach_committed", "touches_count", "one_done_when"]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Warnings: a task may go unestimated, and the report says so
+// ---------------------------------------------------------------------------
+
+fn estimated(lines: u32) -> Node {
+    let mut node = task();
+    node.approach.as_mut().unwrap().estimated_lines = lines;
+    node
+}
+
+#[test]
+fn a_task_with_no_estimate_passes_the_gate_with_the_warning_not_estimated() {
+    let node = task();
+    assert_eq!(node.approach.as_ref().unwrap().estimated_lines, 0);
+
+    let report = check(&node, false);
+
+    assert!(report.passes, "{:?}", report.tests);
+    assert_eq!(report.warnings, ["not estimated"]);
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["warnings"],
+        serde_json::json!(["not estimated"])
+    );
+}
+
+#[test]
+fn a_task_with_no_estimate_is_warned_about_even_when_it_fails_the_gate() {
+    let report = check(&with_touches(10), false);
+
+    assert!(!report.passes);
+    assert_eq!(report.warnings, ["not estimated"]);
+}
+
+#[test]
+fn an_estimated_task_has_no_warnings_and_its_report_omits_the_key() {
+    for lines in [1, 200, 201] {
+        let report = check(&estimated(lines), false);
+
+        assert!(report.warnings.is_empty(), "{lines}: {:?}", report.warnings);
+        let json = serde_json::to_value(&report).unwrap();
+        assert!(json.get("warnings").is_none(), "{lines}: {json}");
+    }
 }

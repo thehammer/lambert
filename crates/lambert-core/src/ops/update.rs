@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
 use super::{target, OpContext, ToolError};
+use crate::approach::{self, ReadOptions};
 use crate::clock::rfc3339_central;
 use crate::editor::{FrontMatterText, YamlOut};
 use crate::engine::{set_updated_today, Engine, EngineError, View};
@@ -24,9 +25,7 @@ use crate::gate;
 use crate::history::HistoryEntry;
 use crate::render::{self, NodeJsonInput};
 use crate::scan::NodeFile;
-use crate::schema::{
-    Approach, BlockedReason, FramerMode, Grain, Interfaces, Node, Priority, Stamp, Status,
-};
+use crate::schema::{Approach, BlockedReason, FramerMode, Grain, Node, Priority, Status};
 use crate::sources::{JobState, LinkSources};
 use crate::validate::{is_kebab, is_node_id, split, Split};
 use crate::write::{Changeset, FileOp, KeyEdit};
@@ -133,6 +132,7 @@ pub(super) fn plan_update(
     plan.approach(now)?;
     plan.block()?;
     plan.grain()?;
+    plan.gate_new_approach()?;
     plan.status()?;
     plan.superseded_by()?;
 
@@ -376,9 +376,23 @@ impl<'a> Plan<'a> {
             if first { "committed" } else { "changed" },
             rfc3339_central(now)
         );
-        self.set("approach", approach_out(&new), line);
+        self.set("approach", approach::to_yaml(&new), line);
         self.node.approach = Some(new);
         Ok(())
+    }
+
+    /// A task's replaced approach must pass the gate, judged on the node as
+    /// the whole call leaves it.
+    fn gate_new_approach(&self) -> Result<(), ToolError> {
+        if self.node.grain != Grain::Task || self.node.approach == self.file.node.approach {
+            return Ok(());
+        }
+        let report = gate::check(&self.node, self.file.body_has_open_question);
+        if report.passes {
+            Ok(())
+        } else {
+            Err(not_trivial(&report.refusal()))
+        }
     }
 
     // -- blocked_on, blocked_reason -----------------------------------------
@@ -946,78 +960,43 @@ fn not_trivial(refusal: &Value) -> ToolError {
 // ---------------------------------------------------------------------------
 
 /// The caller's approach, committed now. Existing `pick_reason` entries stay:
-/// they record what the framer decided, which an edit does not erase.
+/// they record what the framer decided, which an edit does not erase. So do
+/// `estimated_lines` and `interfaces.creates` when left out, so that a client
+/// that does not know them cannot erase them.
 fn parse_approach(
     v: &Value,
     now: DateTime<Utc>,
     old: Option<&Approach>,
 ) -> Result<Approach, ToolError> {
-    let Some(map) = v.as_object() else {
-        return invalid("approach", "must be an object");
+    let options = ReadOptions {
+        only_known_keys: true,
+        one_line_items: true,
+        ..ReadOptions::default()
     };
-    const KEYS: [&str; 5] = [
-        "summary",
-        "commits_to",
-        "touches",
-        "interfaces",
-        "constraints_read",
-    ];
-    if let Some(key) = map.keys().find(|k| !KEYS.contains(&k.as_str())) {
-        return invalid(
-            &format!("approach.{key}"),
-            format!(
-                "is not part of what is committed; use one of {}",
-                KEYS.join(", ")
-            ),
-        );
-    }
-    let summary = match map.get("summary").and_then(Value::as_str).map(str::trim) {
+    let mut arg = match approach::read(v, options) {
+        Ok(arg) => arg,
+        Err(e) if e.field.is_empty() => return invalid("approach", e.detail),
+        Err(e) => return invalid(&format!("approach.{}", e.field), e.detail),
+    };
+    let summary = match arg.summary.as_deref().map(str::trim) {
         Some(s) if !s.is_empty() => s.to_string(),
         _ => return invalid("approach.summary", "is required and must not be empty"),
     };
-    let list = |value: Option<&Value>, path: &str| match value {
-        None => Ok(Vec::new()),
-        Some(v) => string_list(v, path),
-    };
-    let interfaces = match map.get("interfaces") {
-        None => Interfaces {
-            changes: Vec::new(),
-            uses: Vec::new(),
-        },
-        Some(Value::Object(i)) => {
-            if let Some(key) = i.keys().find(|k| !matches!(k.as_str(), "changes" | "uses")) {
-                return invalid(
-                    &format!("approach.interfaces.{key}"),
-                    "is not changes or uses",
-                );
-            }
-            Interfaces {
-                changes: list(i.get("changes"), "approach.interfaces.changes")?,
-                uses: list(i.get("uses"), "approach.interfaces.uses")?,
-            }
-        }
-        Some(_) => return invalid("approach.interfaces", "must be an object"),
-    };
-    let constraints_read = list(map.get("constraints_read"), "approach.constraints_read")?;
+    arg.summary = Some(summary);
+    let constraints_read = arg.constraints_read.take().unwrap_or_default();
     if let Some(bad) = constraints_read.iter().find(|c| !is_node_id(c)) {
         return invalid(
             "approach.constraints_read",
             format!("\"{bad}\" is not a node id"),
         );
     }
-    Ok(Approach {
-        summary,
-        commits_to: list(map.get("commits_to"), "approach.commits_to")?,
-        touches: list(map.get("touches"), "approach.touches")?,
-        interfaces,
-        constraints_read,
-        committed_at: Stamp::At(
-            DateTime::parse_from_rfc3339(&rfc3339_central(now))
-                .expect("rfc3339_central is RFC 3339"),
-        ),
-        pick_reason: old.map(|a| a.pick_reason.clone()).unwrap_or_default(),
-        estimated_lines: 0,
-    })
+    if let Some(old) = old {
+        arg.pick_reason.clone_from(&old.pick_reason);
+        arg.creates
+            .get_or_insert_with(|| old.interfaces.creates.clone());
+        arg.estimated_lines.get_or_insert(old.estimated_lines);
+    }
+    Ok(arg.into_approach(constraints_read, approach::stamp_now(now)))
 }
 
 /// Whether two approaches commit to the same thing; `committed_at` is when,
@@ -1028,54 +1007,5 @@ fn same_content(a: &Approach, b: &Approach) -> bool {
         && a.touches == b.touches
         && a.interfaces == b.interfaces
         && a.constraints_read == b.constraints_read
-}
-
-fn approach_out(a: &Approach) -> YamlOut {
-    let mut block = vec![
-        ("summary".to_string(), YamlOut::str(&a.summary)),
-        (
-            "commits_to".to_string(),
-            YamlOut::strs(a.commits_to.clone()),
-        ),
-        ("touches".to_string(), YamlOut::strs(a.touches.clone())),
-        (
-            "interfaces".to_string(),
-            YamlOut::Map(vec![
-                (
-                    "changes".to_string(),
-                    YamlOut::strs(a.interfaces.changes.clone()),
-                ),
-                ("uses".to_string(), YamlOut::strs(a.interfaces.uses.clone())),
-            ]),
-        ),
-        (
-            "constraints_read".to_string(),
-            YamlOut::strs(a.constraints_read.clone()),
-        ),
-        ("committed_at".to_string(), stamp_out(&a.committed_at)),
-    ];
-    if !a.pick_reason.is_empty() {
-        let picks = a
-            .pick_reason
-            .iter()
-            .map(|p| {
-                YamlOut::Map(vec![
-                    ("question".to_string(), YamlOut::str(&p.question)),
-                    ("chose".to_string(), YamlOut::str(&p.chose)),
-                    ("rejected".to_string(), YamlOut::strs(p.rejected.clone())),
-                    ("reason".to_string(), YamlOut::str(&p.reason)),
-                    ("at".to_string(), stamp_out(&p.at)),
-                ])
-            })
-            .collect();
-        block.push(("pick_reason".to_string(), YamlOut::List(picks)));
-    }
-    YamlOut::Map(block)
-}
-
-fn stamp_out(stamp: &Stamp) -> YamlOut {
-    match stamp {
-        Stamp::Date(d) => YamlOut::Date(*d),
-        Stamp::At(at) => YamlOut::Str(at.to_rfc3339()),
-    }
+        && a.estimated_lines == b.estimated_lines
 }

@@ -1154,7 +1154,10 @@ fn a_task_touching_more_files_than_the_limit_is_not_trivial_and_the_detail_state
         BTreeSet::from(["touches_count".to_string()])
     );
     let detail = failed_detail(&err, "touches_count");
-    assert!(detail.contains(&MAX_PRODUCTION_FILES.to_string()), "{detail}");
+    assert!(
+        detail.contains(&MAX_PRODUCTION_FILES.to_string()),
+        "{detail}"
+    );
     assert!(
         detail.contains(&(MAX_PRODUCTION_FILES + 1).to_string()),
         "{detail}"

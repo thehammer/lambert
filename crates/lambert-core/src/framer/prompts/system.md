@@ -67,9 +67,10 @@ loop checks them mechanically and refuses a task that fails any one.
 1. **An approach is committed.** `approach.summary` is non-empty and says how
    the work will be done, concretely enough that a sibling can tell whether it
    collides.
-2. **It touches few files.** `approach.touches` lists at least 1 and at most
-   `task_max_files` files, the number given in the input. The test file
-   counts: code plus its test is two files.
+2. **It is small.** `approach.touches` lists at least 1 and at most
+   `max_production_files` production files, the number given in the input, and
+   `approach.estimated_lines` stays within `max_estimated_lines`. Test files
+   count toward neither limit.
 3. **It does one thing.** `done_when` is exactly one behaviour in one short
    sentence, written so a person or a test can check it. The loop refuses it
    when it is longer than 240 characters, spans more than one line, contains
@@ -95,9 +96,10 @@ behaviour in `done_when`.
   once. Check that each one exists with Glob or Read. A new file is allowed
   only in a directory that already exists, where the repository's layout
   makes it the natural home.
-- **Declare your interfaces.** In `interfaces.changes`, list every name you
-  add, change, rename or remove that code outside your own `touches` could
-  see: a function, type, field, route, table, column, config key, event or
+- **Declare your interfaces.** In `interfaces.creates`, list every name you
+  add that does not exist yet, and in `interfaces.changes` every existing name
+  you change, rename or remove, when code outside your own `touches` could
+  see it: a function, type, field, route, table, column, config key, event or
   file format. In `interfaces.uses`, list every such name you rely on that
   someone else owns. Write each name as it appears in the code
   (`Store::load`, `users.email`), and when a sibling or ancestor already

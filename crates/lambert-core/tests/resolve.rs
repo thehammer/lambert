@@ -449,6 +449,7 @@ fn approach(touches: &[&str]) -> Approach {
         commits_to: vec!["one pass".to_string()],
         touches: touches.iter().map(|t| t.to_string()).collect(),
         interfaces: Interfaces {
+            creates: vec![],
             changes: Vec::new(),
             uses: Vec::new(),
         },
@@ -1895,7 +1896,10 @@ fn a_new_task_that_fails_one_gate_test_lists_only_that_one() {
         ),
         (
             NewNode {
-                approach: Some(approach(&["src/a.rs", "src/b.rs", "src/c.rs"])),
+                approach: Some(approach(&[
+                    "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs",
+                    "src/g.rs", "src/h.rs", "src/i.rs",
+                ])),
                 ..new_task("cx.ab")
             },
             "touches_count",

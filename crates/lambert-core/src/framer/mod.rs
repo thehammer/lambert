@@ -181,6 +181,8 @@ pub struct InterfacesDraft {
     pub changes: Vec<String>,
     #[serde(default)]
     pub uses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creates: Vec<String>,
 }
 
 /// An approach as a step proposes it. The loop sets `committed_at` and
@@ -191,7 +193,7 @@ pub struct ApproachDraft {
     pub commits_to: Vec<String>,
     pub touches: Vec<String>,
     pub interfaces: InterfacesDraft,
-    #[serde(default)]
+    /// Estimated production lines changed. A task needs more than 0.
     pub estimated_lines: u32,
 }
 

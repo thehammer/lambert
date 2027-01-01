@@ -30,6 +30,7 @@
 //! The crate knows nothing about its host. The host passes every directory and
 //! every external fact through the types and traits defined here.
 
+mod approach;
 pub mod backfill;
 pub mod board;
 pub mod clock;

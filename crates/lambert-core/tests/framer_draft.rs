@@ -148,10 +148,11 @@ fn approach_draft() -> ApproachDraft {
         commits_to: vec!["direct".into()],
         touches: vec!["src/a.rs".into()],
         interfaces: InterfacesDraft {
+            creates: vec![],
             changes: vec!["a()".into()],
             uses: vec![],
         },
-        estimated_lines: 0,
+        estimated_lines: 40,
     }
 }
 
@@ -660,8 +661,8 @@ fn the_gate_sees_a_created_child_until_an_edit_gives_it_a_trivial_shape() {
             "demo.server.cache",
             "demo.server",
             &[
-                "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs",
-                "src/f.rs", "src/g.rs", "src/h.rs", "src/i.rs",
+                "src/a.rs", "src/b.rs", "src/c.rs", "src/d.rs", "src/e.rs", "src/f.rs", "src/g.rs",
+                "src/h.rs", "src/i.rs",
             ],
         ),
         "",

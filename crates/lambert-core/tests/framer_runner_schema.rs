@@ -18,7 +18,10 @@ use std::time::Duration;
 use lambert_core::framer::runner::{
     claude_json, FakeRunner, HeadlessRunner, RunOutput, RunSpec, RunnerError,
 };
-use lambert_core::framer::schema::{answer_schema, frame_node_schema, pick_schema, resolve_schema};
+use lambert_core::framer::schema::{
+    answer_schema as wrapped_answer_schema, frame_node_schema as wrapped_frame_node_schema,
+    pick_schema, resolve_schema,
+};
 use lambert_core::framer::{
     Answer, ApproachCommit, ApproachDraft, Assessment, ChildDraft, InterfacesDraft, NewNodeDraft,
     OptionDraft, Pick, ResolutionDraft, SemanticDraft,
@@ -230,7 +233,8 @@ fn approach_json() -> Value {
         "interfaces": {
             "changes": ["list() gains a page argument"],
             "uses": ["Cache::get"]
-        }
+        },
+        "estimated_lines": 40
     })
 }
 
@@ -240,9 +244,11 @@ fn approach_draft() -> ApproachDraft {
         commits_to: vec!["cache keys are per tenant".into()],
         touches: vec!["src/list.rs".into()],
         interfaces: InterfacesDraft {
+            creates: vec![],
             changes: vec!["list() gains a page argument".into()],
             uses: vec!["Cache::get".into()],
         },
+        estimated_lines: 40,
     }
 }
 
@@ -696,9 +702,9 @@ async fn claude_json_is_what_a_fake_runner_hands_back_as_stdout() {
 #[test]
 fn every_schema_is_an_object_at_the_top_level() {
     for (name, schema) in [
-        ("frame_node", frame_node_schema()),
+        ("frame_node", wrapped_frame_node_schema()),
         ("resolve", resolve_schema()),
-        ("answer", answer_schema()),
+        ("answer", wrapped_answer_schema()),
         ("pick", pick_schema()),
     ] {
         assert_eq!(
@@ -706,6 +712,32 @@ fn every_schema_is_an_object_at_the_top_level() {
             "the {name} schema must be `type: object` at the top"
         );
     }
+}
+
+#[test]
+fn the_frame_node_and_answer_schemas_wrap_their_union_in_one_required_property() {
+    for (schema, property, example) in [
+        (wrapped_frame_node_schema(), "assessment", task_json()),
+        (wrapped_answer_schema(), "answer", chose_json()),
+    ] {
+        let wrapped = json!({ property: example });
+        assert_valid(&schema, &wrapped);
+        assert_invalid(&schema, &example);
+        assert_invalid(&schema, &json!({}));
+        assert_no_extras(&schema, &wrapped, &[""]);
+    }
+}
+
+/// The union inside the `assessment` wrapper, which is what an
+/// [`Assessment`] serialises to.
+fn frame_node_schema() -> Value {
+    wrapped_frame_node_schema()["properties"]["assessment"].clone()
+}
+
+/// The union inside the `answer` wrapper, which is what an [`Answer`]
+/// serialises to.
+fn answer_schema() -> Value {
+    wrapped_answer_schema()["properties"]["answer"].clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,9 +1270,11 @@ fn every_assessment_the_rust_type_can_serialise_satisfies_the_frame_node_schema(
             commits_to: vec![],
             touches: vec![],
             interfaces: InterfacesDraft {
+                creates: vec![],
                 changes: vec![],
                 uses: vec![],
             },
+            estimated_lines: 40,
         },
         done_when: String::new(),
     };
@@ -1355,5 +1389,72 @@ fn the_schemas_name_every_field_the_rust_types_serialise() {
     for key in full.as_object().unwrap().keys() {
         let ex = json!({ "resolutions": [with(&full, "", key, full[key].clone())] });
         assert_valid(&resolve, &ex);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The estimate is required of every approach a step gives; creates is not
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_approach_in_a_frame_node_answer_requires_its_estimated_lines() {
+    let schema = frame_node_schema();
+    assert_each_required(&schema, &task_json(), &[("/approach", "estimated_lines")]);
+    assert_each_required(
+        &schema,
+        &decompose_json(),
+        &[
+            ("/approach", "estimated_lines"),
+            ("/children/0/approach", "estimated_lines"),
+        ],
+    );
+}
+
+#[test]
+fn every_approach_in_a_resolve_answer_requires_its_estimated_lines() {
+    assert_each_required(
+        &resolve_schema(),
+        &resolve_json(),
+        &[
+            ("/resolutions/1/new_node/approach", "estimated_lines"),
+            ("/resolutions/1/commit/0/approach", "estimated_lines"),
+        ],
+    );
+}
+
+#[test]
+fn an_approach_without_estimated_lines_does_not_deserialise() {
+    let bare = without(&task_json(), "/approach", "estimated_lines");
+    let error = serde_json::from_value::<Assessment>(bare)
+        .expect_err("a step's estimate has no default")
+        .to_string();
+    assert!(error.contains("estimated_lines"), "{error}");
+
+    let commit = without(
+        &resolve_json()["resolutions"][1]["commit"][0],
+        "/approach",
+        "estimated_lines",
+    );
+    assert!(serde_json::from_value::<ApproachCommit>(commit).is_err());
+}
+
+#[test]
+fn the_names_an_approach_creates_may_be_given_or_left_out() {
+    let schema = frame_node_schema();
+    let named = with(
+        &task_json(),
+        "/approach/interfaces",
+        "creates",
+        json!(["Widget::new"]),
+    );
+    assert_each_optional(&schema, &named, &[("/approach/interfaces", "creates")]);
+
+    for (answer, expected) in [(named, vec!["Widget::new"]), (task_json(), vec![])] {
+        match serde_json::from_value::<Assessment>(answer).expect("deserialises") {
+            Assessment::Task { approach, .. } => {
+                assert_eq!(approach.interfaces.creates, expected)
+            }
+            other => panic!("expected a task, got {other:?}"),
+        }
     }
 }

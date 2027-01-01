@@ -8,6 +8,7 @@ node is a markdown file whose YAML front matter is the node. See `README.md`.
 ```
 crates/lambert-core/        The core library.
   src/schema.rs             Node and its field types
+  src/approach.rs           The one reader and writer of an approach's keys
   src/validate.rs           split (front matter offsets), parse (every fault at once)
   src/editor.rs             FrontMatterText: lossless, key-at-a-time front-matter editor
   src/engine.rs             Engine: read_view (scan → tree → links → status → sync write-back → attention), write flow, View
@@ -18,7 +19,7 @@ crates/lambert-core/        The core library.
   src/events/summarize.rs   SummaryStore, Summarizer trait, summarize_lineage
   src/scan.rs               Repository, Snapshot: which files are nodes, cached parse, unregistered
   src/tree.rs               Tree: navigation, Problem codes, find (closest id), effective_framer_mode
-  src/gate.rs               The trivial gate: check, GateReport, TASK_MAX_FILES
+  src/gate.rs               The trivial gate: check, GateReport; at most 8 production files (test files not counted) and 200 estimated lines
   src/conflicts.rs          The conflict graph: file, interface, one level down, semantic, resolved-when
   src/resolve.rs            plan: the edits of a resolution (reorder, merge, resolution node, accept, record semantic), pure
   src/sources.rs            LinkSources (the host boundary), JobFacts, DocPrint, PrFacts
