@@ -50,7 +50,16 @@ pub(super) fn node_unlink(
     run(engine, sources, args, ctx, plan_unlink)
 }
 
-type Plan = (Changeset, Vec<HistoryEntry>);
+pub(super) type Plan = (Changeset, Vec<HistoryEntry>);
+/// What [`plan`] is asked to do.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Link,
+    /// Link, without asking that the named jobs and files exist yet.
+    LinkNewDoc,
+    Unlink,
+}
+
 type Planner =
     fn(&View, &dyn LinkSources, &Path, &Value, DateTime<Utc>, &str) -> Result<Plan, ToolError>;
 
@@ -111,7 +120,20 @@ pub fn plan_link(
     now: DateTime<Utc>,
     by: &str,
 ) -> Result<Plan, ToolError> {
-    plan(view, sources, root, args, now, by, true)
+    plan(view, sources, root, args, now, by, Mode::Link)
+}
+
+/// [`plan_link`] for a plan document the same changeset writes, which need not
+/// exist yet.
+pub(super) fn plan_link_new_doc(
+    view: &View,
+    sources: &dyn LinkSources,
+    root: &Path,
+    args: &Value,
+    now: DateTime<Utc>,
+    by: &str,
+) -> Result<Plan, ToolError> {
+    plan(view, sources, root, args, now, by, Mode::LinkNewDoc)
 }
 
 /// The edits that remove the call's explicit items from the node. An item
@@ -124,7 +146,7 @@ pub fn plan_unlink(
     now: DateTime<Utc>,
     by: &str,
 ) -> Result<Plan, ToolError> {
-    plan(view, sources, root, args, now, by, false)
+    plan(view, sources, root, args, now, by, Mode::Unlink)
 }
 
 fn plan(
@@ -134,11 +156,12 @@ fn plan(
     args: &Value,
     now: DateTime<Utc>,
     by: &str,
-    link: bool,
+    mode: Mode,
 ) -> Result<Plan, ToolError> {
+    let link = mode != Mode::Unlink;
     let node_id = node_id_of(args);
     let file = target(view, &node_id)?;
-    let items = normalise(args, sources, root, link)?;
+    let items = normalise(args, sources, root, mode == Mode::Link)?;
     if link && view.tree().is_framed(&node_id) && !(items.jobs.is_empty() && items.prs.is_empty()) {
         return Err(ToolError::new(
             "not_a_task",

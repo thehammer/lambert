@@ -210,7 +210,8 @@ fn push_overlaps(
     }
 }
 
-fn touched(node: &Node) -> BTreeSet<String> {
+/// The files `node`'s approach touches, in the spelling they are compared in.
+pub(crate) fn touched(node: &Node) -> BTreeSet<String> {
     node.approach
         .iter()
         .flat_map(|ap| ap.touches.iter())

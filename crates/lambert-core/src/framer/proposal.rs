@@ -535,6 +535,7 @@ fn history_for(cs: &Changeset, now: DateTime<Utc>, by: &str) -> Vec<HistoryEntry
                     format!("edited by the framer: {}", keys.join(", "))
                 }
                 FileOp::Prepend { .. } => "front matter added by the framer".to_string(),
+                FileOp::Replace { .. } => "replaced by the framer".to_string(),
             };
             Some(HistoryEntry::new(now, id, by, change))
         })

@@ -1,4 +1,4 @@
-//! The input schema of each of the 14 `lambert.*` tools.
+//! The input schema of each of the 15 `lambert.*` tools.
 //!
 //! One function per tool, in [`NAMES`](super::NAMES) order. Every schema is a
 //! JSON Schema object with `additionalProperties: false`.
@@ -15,9 +15,9 @@ pub struct OpDescriptor {
     pub input_schema: Value,
 }
 
-/// The 14 descriptors, in [`NAMES`] order.
+/// The 15 descriptors, in [`NAMES`] order.
 pub fn descriptors() -> Vec<OpDescriptor> {
-    let all: [(&'static str, Value); 14] = [
+    let all: [(&'static str, Value); 15] = [
         (
             "Lists nodes as board rows, filtered by status, grain, tag or priority. Closed nodes are hidden unless asked for.",
             list(),
@@ -70,6 +70,10 @@ pub fn descriptors() -> Vec<OpDescriptor> {
         (
             "Summarizes a node's lineage up to an event. Runs asynchronously.",
             summarize_lineage(),
+        ),
+        (
+            "Writes the job plan file for a ready task and links it to the node. Only works on a ready task. Does not start a job.",
+            job_plan(),
         ),
     ];
     NAMES
@@ -337,6 +341,18 @@ fn summarize_lineage() -> Value {
                 "required": ["session_id", "event_index"],
                 "additionalProperties": false,
             },
+        }),
+        &["node_id"],
+    )
+}
+
+fn job_plan() -> Value {
+    object(
+        json!({
+            "node_id": { "type": "string" },
+            "repo": { "type": "string" },
+            "base": { "type": "string" },
+            "overwrite": { "type": "boolean" },
         }),
         &["node_id"],
     )

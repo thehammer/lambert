@@ -29,7 +29,8 @@ crates/lambert-core/        The core library.
   src/runs.rs               RunRecord, RunStore: frame-run records, one JSON file per run; latest, overlap, fail_leftovers
   src/board.rs              attention (the ten Reasons), Filters/Depth/matches, order (the board's urgency order)
   src/ops/mod.rs            ToolError, OpContext, NAMES, is_write, is_async, target, call (dispatch, one marked block per family)
-  src/ops/descriptors.rs    descriptors(): the 14 tool input schemas
+  src/ops/job_plan.rs       lambert.job_plan: writes and links the job plan for a ready task
+  src/ops/descriptors.rs    descriptors(): the 15 tool input schemas
   src/clock.rs              Clock, SystemClock, FixedClock, Chicago date helpers
   src/config.rs             LambertSettings: what the host fills from its config
   tests/files.rs            The file-layer rules as tests, over synthetic fixtures
@@ -39,6 +40,7 @@ crates/lambert-core/        The core library.
   tests/status.rs           The status, roll-up, progress, first-try, activity and sync rules as tests
   tests/render.rs           The row, node-answer and list-envelope shapes as tests
   tests/ops_core.rs         The operation-core rules as tests: descriptors, write classification, argument checks, pending answers
+  tests/ops_job_plan.rs     The job-plan text, refusal, regeneration and linking rules as tests
   tests/runs.rs             The run-store rules as tests
   tests/board.rs            The attention, filter and ordering rules as tests
   tests/engine.rs           The read-view, status write-back and write-flow rules as tests
