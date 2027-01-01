@@ -124,7 +124,7 @@ pub(super) fn answer(
 ) -> Result<Value, ToolError> {
     let id = file.node.node_id.as_str();
     let body = if include_body {
-        read_body(&file.path)?
+        read_body(&file.path).map_err(io_error)?
     } else {
         String::new()
     };
@@ -161,8 +161,8 @@ pub(super) fn answer(
 }
 
 /// What follows the closing `---` of the file's front matter.
-fn read_body(path: &Path) -> Result<String, ToolError> {
-    let bytes = fs::read(path).map_err(io_error)?;
+pub(super) fn read_body(path: &Path) -> io::Result<String> {
+    let bytes = fs::read(path)?;
     Ok(match validate::split(&bytes) {
         Split::Block { body_start, .. } => {
             String::from_utf8_lossy(&bytes[body_start..]).into_owned()

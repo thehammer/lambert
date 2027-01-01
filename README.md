@@ -15,6 +15,8 @@ pull requests and plan documents), and routes each `lambert.*` tool call to
 `ops::call`. Before calling, the host guards writes with `ops::is_write`.
 `ops::descriptors()` gives the tool names, descriptions and input schemas.
 
+There are 15 tools. The last, `lambert.job_plan`, writes the job plan file for a ready task (under `.claude/plans`, from the tree and the host's `job_plan` settings) and links it to the node; it does not start a job, and it will not overwrite a hand-edited plan unless asked.
+
 ## Backfill
 
 `lambert.backfill` turns PRDs that have no front matter into unframed root nodes, in three steps. **Propose** (`{}`) is read-only: it returns the front matter it would give each file, with the evidence for every value, and lists files that already have front matter under `skipped`. Review it. **Apply** (`{ "apply": true, "overrides": { "<node_id>": { "<field>": <value> } } }`) writes the proposals plus your overrides by prepending a front-matter block, and returns a `backfill_id`. **Undo** (`{ "undo": "<backfill_id>" }`) restores the exact prior bytes of every file the backfill wrote, and leaves alone any file edited since. The undo data lives under `<state_dir>/backfills/<id>/` and is written before the first file is touched.

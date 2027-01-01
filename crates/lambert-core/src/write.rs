@@ -261,6 +261,12 @@ pub enum FileOp {
         read_sha256: String,
         edits: Vec<KeyEdit>,
     },
+    /// Replace the whole of a file last read with hash `read_sha256`.
+    Replace {
+        path: PathBuf,
+        read_sha256: String,
+        bytes: Vec<u8>,
+    },
     /// Put `block` in front of a file last read with hash `read_sha256`.
     Prepend {
         path: PathBuf,
@@ -274,6 +280,7 @@ impl FileOp {
         match self {
             FileOp::Create { path, .. }
             | FileOp::Edit { path, .. }
+            | FileOp::Replace { path, .. }
             | FileOp::Prepend { path, .. } => path,
         }
     }
@@ -366,6 +373,15 @@ fn apply_inner(cs: &Changeset, fail_rename_at: Option<usize>) -> Result<Vec<Appl
                     new,
                 }
             }
+            FileOp::Replace {
+                path,
+                read_sha256,
+                bytes,
+            } => Planned {
+                path: path.clone(),
+                original: Some(read_verified(path, read_sha256)?),
+                new: bytes.clone(),
+            },
             FileOp::Prepend {
                 path,
                 read_sha256,
