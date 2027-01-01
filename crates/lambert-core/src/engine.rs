@@ -31,7 +31,7 @@ use crate::links::{link_all, LinkedPr, Links};
 use crate::runs::RunStore;
 use crate::scan::{Repository, Snapshot, Unregistered};
 use crate::schema::{Grain, Status};
-use crate::sources::{Landed, LinkSources, PrStatus};
+use crate::sources::{LinkSources, PrStatus};
 use crate::status::{compute, latest_job, sync_plan, Computed, FrameRunView, Reason, SyncPlan};
 use crate::tree::Tree;
 use crate::write::{apply_changeset, rewrite_front_matter, Changeset, FileOp, KeyEdit, WriteError};
@@ -602,7 +602,7 @@ impl View {
         let ids = self.tree.nodes().iter().map(|f| f.node.node_id.as_str());
         self.pr_urls(ids, |p| match p.status {
             PrStatus::Open | PrStatus::Unknown => true,
-            PrStatus::Merged => p.facts.as_ref().is_none_or(|f| f.landed != Landed::Yes),
+            PrStatus::Merged => !p.merged_on_main(),
             PrStatus::Closed => false,
         })
     }

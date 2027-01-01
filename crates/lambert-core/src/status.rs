@@ -658,11 +658,7 @@ impl Statuses<'_> {
             l.prs.iter().any(|other| {
                 other.url != own.url
                     && other.linked_via == LinkedVia::FrontMatter
-                    && other.status == PrStatus::Merged
-                    && other
-                        .facts
-                        .as_ref()
-                        .is_some_and(|f| f.landed == Landed::Yes)
+                    && other.merged_on_main()
                     && !matches!(
                         (merged_at(own), merged_at(other)),
                         (Some(first), Some(second)) if second < first

@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::conflicts::conflicts;
-use crate::links::{LinkedVia, Links};
+use crate::links::{LinkedPr, LinkedVia, Links};
 use crate::scan::Location;
 use crate::schema::{Grain, Node, Priority, Stamp, Status};
 use crate::sources::{JobState, Landed, PrStatus};
@@ -320,9 +320,7 @@ fn is_ready_to_ship(cx: &Cx, node: &Node) -> bool {
     let has_pr = |status: PrStatus| links.prs.iter().any(|p| p.status == status);
     // A hand-linked pull request that completes a task is itself on main, so
     // this covers that case too.
-    let shipped = links.prs.iter().any(|p| {
-        p.status == PrStatus::Merged && p.facts.as_ref().is_some_and(|f| f.landed == Landed::Yes)
-    });
+    let shipped = links.prs.iter().any(LinkedPr::merged_on_main);
     shipped && !has_pr(PrStatus::Open)
 }
 
