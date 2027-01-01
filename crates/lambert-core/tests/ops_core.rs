@@ -1,4 +1,4 @@
-//! The tool-operation core rules (L5c), stated as tests: the 14 descriptors,
+//! The tool-operation core rules (L5c), stated as tests: the 15 descriptors,
 //! the write and async classification, argument checking, the pending-slice
 //! answers, target lookup and the marker layout of `src/ops/mod.rs`.
 
@@ -76,12 +76,13 @@ impl Rig {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_descriptors_list_the_fourteen_tools_in_the_published_order() {
+fn the_descriptors_list_the_fifteen_tools_in_the_published_order() {
     let names: Vec<&str> = descriptors().iter().map(|d| d.name).collect();
     assert_eq!(names, NAMES.to_vec());
-    assert_eq!(names.len(), 14);
+    assert_eq!(names.len(), 15);
     assert_eq!(names[0], "lambert.list");
     assert_eq!(names[13], "lambert.summarize_lineage");
+    assert_eq!(names[14], "lambert.job_plan");
 }
 
 #[test]
@@ -114,6 +115,7 @@ fn descriptors_require_the_keys_that_name_their_target() {
         "lambert.conflicts",
         "lambert.lineage",
         "lambert.frame",
+        "lambert.job_plan",
     ] {
         assert!(required(name).contains(&"node_id".to_string()), "{name}");
     }
@@ -133,6 +135,7 @@ fn the_mutating_tools_are_writes() {
         "lambert.node_unlink",
         "lambert.resolve",
         "lambert.frame",
+        "lambert.job_plan",
     ] {
         assert!(is_write(name, &json!({})), "{name}");
     }

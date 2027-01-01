@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use lambert_core::clock::{rfc3339_central, today_central, Clock, FixedClock, SystemClock};
-use lambert_core::config::LambertSettings;
+use lambert_core::config::{JobPlanSettings, LambertSettings};
 use lambert_core::editor::{FrontMatterText, YamlOut};
 use lambert_core::history::{HistoryEntry, HistoryLog};
 use lambert_core::schema::{
@@ -1876,6 +1876,46 @@ fn a_partial_settings_table_overrides_only_what_it_names() {
     );
 }
 
+#[test]
+fn default_job_plan_settings_name_no_repository_and_put_plans_under_dot_claude() {
+    let s = LambertSettings::default().job_plan;
+    assert_eq!(s, JobPlanSettings::default());
+    assert_eq!(s.repo, "");
+    assert_eq!(s.base_branch, "");
+    assert_eq!(s.branch_prefix, "feat/");
+    assert_eq!(s.plans_dir, ".claude/plans");
+    assert!(s.rules.is_empty());
+    assert_eq!(s.suggested_config, "");
+}
+
+#[test]
+fn a_settings_table_written_before_job_plans_still_loads() {
+    let s: LambertSettings = serde_json::from_str(
+        r#"{"framer_model": "sonnet", "framer_step_budget_usd": 1.0,
+            "framer_run_budget_usd": 9.0, "framer_parallel_steps": 2,
+            "framer_context_threshold_tokens": 1000}"#,
+    )
+    .unwrap();
+    assert_eq!(s.framer_model, "sonnet");
+    assert_eq!(s.job_plan, JobPlanSettings::default());
+}
+
+#[test]
+fn a_partial_job_plan_table_overrides_only_what_it_names() {
+    let s: LambertSettings = serde_json::from_str(
+        r#"{"job_plan": {"repo": "owner/repo", "rules": ["Keep it small."]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.job_plan,
+        JobPlanSettings {
+            repo: "owner/repo".into(),
+            rules: vec!["Keep it small.".into()],
+            ..JobPlanSettings::default()
+        }
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Schema rules
 // ---------------------------------------------------------------------------
@@ -2079,4 +2119,45 @@ fn an_estimate_too_large_for_32_bits_loads_as_the_largest_and_fails_the_gate() {
             .iter()
             .any(|t| t.test == "touches_count" && !t.ok));
     }
+}
+
+#[test]
+fn a_replaced_file_is_restored_when_a_later_rename_fails() {
+    let (dir, files) = three_files();
+    let originals: Vec<Vec<u8>> = files.iter().map(|p| read(p)).collect();
+    let cs = Changeset {
+        ops: vec![
+            FileOp::Replace {
+                path: files[0].clone(),
+                read_sha256: sha256_hex(&originals[0]),
+                bytes: b"replaced".to_vec(),
+            },
+            set_status_op(&files[1], &sha256_hex(&originals[1]), "done"),
+        ],
+    };
+
+    let err = apply_changeset_failing_rename_at(&cs, 1).unwrap_err();
+
+    assert!(matches!(err, WriteError::Io { .. }), "{err:?}");
+    assert_eq!(read(&files[0]), originals[0]);
+    assert_eq!(read(&files[1]), originals[1]);
+    assert_no_temp_files(dir.path());
+}
+
+#[test]
+fn a_file_changed_since_it_was_read_is_not_replaced() {
+    let (_dir, files) = three_files();
+    let original = read(&files[0]);
+    let cs = Changeset {
+        ops: vec![FileOp::Replace {
+            path: files[0].clone(),
+            read_sha256: sha256_hex(b"something else"),
+            bytes: b"replaced".to_vec(),
+        }],
+    };
+
+    let err = apply_changeset(&cs).unwrap_err();
+
+    assert!(matches!(err, WriteError::Conflict { .. }), "{err:?}");
+    assert_eq!(read(&files[0]), original);
 }
