@@ -98,6 +98,7 @@ struct N {
     after: Vec<String>,
     conflicts_with: Vec<String>,
     touches: Option<Vec<String>>,
+    creates: Vec<String>,
     changes: Vec<String>,
     uses: Vec<String>,
     approach: bool,
@@ -125,6 +126,7 @@ impl N {
             after: Vec::new(),
             conflicts_with: Vec::new(),
             touches: None,
+            creates: Vec::new(),
             changes: Vec::new(),
             uses: Vec::new(),
             approach,
@@ -135,6 +137,12 @@ impl N {
 
     fn touches(mut self, touches: &[&str]) -> N {
         self.touches = Some(touches.iter().map(|t| t.to_string()).collect());
+        self.approach = true;
+        self
+    }
+
+    fn creates(mut self, names: &[&str]) -> N {
+        self.creates = names.iter().map(|t| t.to_string()).collect();
         self.approach = true;
         self
     }
@@ -215,6 +223,13 @@ impl N {
                 flow(&self.changes),
                 flow(&self.uses),
             ));
+            // Left out when empty, as the tool writes it.
+            if !self.creates.is_empty() {
+                t = t.replace(
+                    "  interfaces:\n",
+                    &format!("  interfaces:\n    creates: {}\n", flow(&self.creates)),
+                );
+            }
         }
         if self.grain == "task" {
             t.push_str("done_when: The probe is done.\n");
@@ -1629,4 +1644,47 @@ fn interface_via_and_semantic_conflicts_serialize_their_own_detail_and_source() 
     assert_eq!(v["detail"], json!({"detail": "split the ownership"}));
     assert_eq!(v["via"], json!(null));
     assert_eq!(v["source"], "recorded");
+}
+
+// ---------------------------------------------------------------------------
+// L1-8: names a task creates
+// ---------------------------------------------------------------------------
+
+/// The one conflict of two tasks with different files, which must be an
+/// interface conflict over `Widget::new`.
+fn assert_collide_on_widget(a: N, b: N) {
+    let r = report(&[a, b]);
+    let c = only(&r);
+    assert_eq!(c.kind, ConflictKind::Interface);
+    assert_eq!(ids(c), ["cx.a", "cx.b"]);
+    assert_eq!(names(c), ["Widget::new"]);
+    assert_eq!(r.unresolved, 1);
+}
+
+#[test]
+fn two_siblings_that_create_the_same_name_are_an_interface_conflict() {
+    assert_collide_on_widget(
+        N::task("cx.a").creates(&["Widget::new"]),
+        N::task("cx.b").creates(&["Widget::new"]),
+    );
+}
+
+#[test]
+fn a_name_one_sibling_creates_and_the_other_uses_is_an_interface_conflict_either_way_round() {
+    let name = ["Widget::new"];
+    assert_collide_on_widget(N::task("cx.a").creates(&name), N::task("cx.b").uses(&name));
+    assert_collide_on_widget(N::task("cx.a").uses(&name), N::task("cx.b").creates(&name));
+}
+
+#[test]
+fn a_name_one_sibling_creates_and_the_other_changes_is_an_interface_conflict_either_way_round() {
+    let name = ["Widget::new"];
+    assert_collide_on_widget(
+        N::task("cx.a").creates(&name),
+        N::task("cx.b").changes(&name),
+    );
+    assert_collide_on_widget(
+        N::task("cx.a").changes(&name),
+        N::task("cx.b").creates(&name),
+    );
 }

@@ -96,9 +96,10 @@ behaviour in `done_when`.
   once. Check that each one exists with Glob or Read. A new file is allowed
   only in a directory that already exists, where the repository's layout
   makes it the natural home.
-- **Declare your interfaces.** In `interfaces.changes`, list every name you
-  add, change, rename or remove that code outside your own `touches` could
-  see: a function, type, field, route, table, column, config key, event or
+- **Declare your interfaces.** In `interfaces.creates`, list every name you
+  add that does not exist yet, and in `interfaces.changes` every existing name
+  you change, rename or remove, when code outside your own `touches` could
+  see it: a function, type, field, route, table, column, config key, event or
   file format. In `interfaces.uses`, list every such name you rely on that
   someone else owns. Write each name as it appears in the code
   (`Store::load`, `users.email`), and when a sibling or ancestor already

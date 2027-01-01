@@ -175,7 +175,8 @@ fn task_value() -> Value {
             "summary": "Add the endpoint.",
             "commits_to": ["a handler"],
             "touches": ["src/api.rs"],
-            "interfaces": {"changes": [], "uses": []}
+            "interfaces": {"changes": [], "uses": []},
+            "estimated_lines": 40
         },
         "done_when": "The endpoint answers."
     }})

@@ -92,12 +92,22 @@ fn approach_draft() -> Value {
             "commits_to": array(string()),
             "touches": array(string()),
             "interfaces": object(
-                json!({ "changes": array(string()), "uses": array(string()) }),
+                json!({
+                    "creates": array(string()),
+                    "changes": array(string()),
+                    "uses": array(string()),
+                }),
                 &[],
             ),
             "estimated_lines": { "type": "integer", "minimum": 0 },
         }),
-        &["summary", "commits_to", "touches", "interfaces"],
+        &[
+            "summary",
+            "commits_to",
+            "touches",
+            "interfaces",
+            "estimated_lines",
+        ],
     )
 }
 

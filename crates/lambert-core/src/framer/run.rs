@@ -26,7 +26,7 @@ use futures::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 
 use super::draft::{Draft, DraftError, DraftOp, SharedDraft};
-use super::escalate::{approach_out, settle_fork, EscalationCx, Fork, ForkOutcome};
+use super::escalate::{settle_fork, EscalationCx, Fork, ForkOutcome};
 use super::pressure::PressureHooks;
 use super::proposal::{self, PickNote, ProposalError, ProposalParts};
 use super::{
@@ -34,6 +34,7 @@ use super::{
     FrameStepper, NewNodeDraft, NodeView, ResolutionDraft, ResolveInput, SemanticDraft,
     SiblingView, Step, StepError,
 };
+use crate::approach;
 use crate::clock::{rfc3339_central, today_central};
 use crate::config::LambertSettings;
 use crate::conflicts::{self, Conflict};
@@ -620,14 +621,15 @@ impl Run<'_> {
             would_be.approach = Some(stored.clone());
             would_be.done_when = Some(done_when.to_string());
             let report = gate::check(&would_be, has_open_question(d.body(node_id).unwrap_or("")));
-            if !report.passes {
-                return Ok(Err(gate_problems(&report, None)));
+            let problems = task_problems(&report, None);
+            if !problems.is_empty() {
+                return Ok(Err(problems));
             }
             let mut edits = Vec::new();
             if node.grain != Grain::Task {
                 edits.push(KeyEdit::Set("grain".into(), YamlOut::str("task")));
             }
-            edits.push(KeyEdit::Set("approach".into(), approach_out(&stored)));
+            edits.push(KeyEdit::Set("approach".into(), approach::to_yaml(&stored)));
             edits.push(KeyEdit::Set("done_when".into(), YamlOut::str(done_when)));
             d.edit(node_id, edits).map_err(draft_failure)?;
             Ok(Ok(()))
@@ -976,9 +978,13 @@ impl Run<'_> {
     }
 
     /// One `ResolutionDraft`: its commits first, then the resolution. A
-    /// resolution the rules refuse is skipped, so the next round asks again.
+    /// resolution the rules refuse is skipped, so the next round asks again;
+    /// so is one that gives a task an approach it could not be committed with.
     fn apply_resolution(&self, node_id: &str, r: ResolutionDraft, st: &mut NodeState) -> Res<()> {
         let now = self.now();
+        if !self.draft(|d| tasks_would_pass(d, node_id, &r, now)) {
+            return Ok(());
+        }
         for commit in &r.commit {
             // Only the pair commits: a commit elsewhere could reopen a level
             // that is already settled.
@@ -997,7 +1003,7 @@ impl Run<'_> {
                     constraints_of(d, &commit.node_id),
                     now,
                 );
-                let edit = KeyEdit::Set("approach".into(), approach_out(&stored));
+                let edit = KeyEdit::Set("approach".into(), approach::to_yaml(&stored));
                 d.edit(&commit.node_id, vec![edit]).map_err(draft_failure)
             })?;
             st.touched.insert(commit.node_id.clone());
@@ -1315,7 +1321,7 @@ fn goal_edits(
         }
         let prior = node.and_then(|n| n.approach.as_ref());
         let stored = stored_approach(a, prior, constraints_of(d, node_id), now);
-        edits.push(KeyEdit::Set("approach".into(), approach_out(&stored)));
+        edits.push(KeyEdit::Set("approach".into(), approach::to_yaml(&stored)));
     }
     edits
 }
@@ -1389,8 +1395,9 @@ fn new_child(
     };
     if c.grain == Grain::Task {
         let report = gate::check(&node, has_open_question(&c.body));
-        if !report.passes {
-            return Err(gate_problems(&report, Some(&label)));
+        let problems = task_problems(&report, Some(&label));
+        if !problems.is_empty() {
+            return Err(problems);
         }
     } else if c
         .approach
@@ -1502,6 +1509,53 @@ fn draft_failure(e: DraftError) -> Failure {
     }
 }
 
+/// Whether every task the resolution commits an approach to, or creates,
+/// passes the gate with an estimate. A commit outside the subtree is left for
+/// the caller to fail on.
+fn tasks_would_pass(d: &Draft, parent: &str, r: &ResolutionDraft, now: DateTime<Utc>) -> bool {
+    let commits = r
+        .commit
+        .iter()
+        .filter(|c| r.between.contains(&c.node_id) && d.subtree().contains(&c.node_id));
+    for commit in commits {
+        let Some(node) = d.node(&commit.node_id).filter(|n| n.grain == Grain::Task) else {
+            continue;
+        };
+        let mut would_be = node.clone();
+        would_be.approach = Some(stored_approach(
+            &commit.approach,
+            node.approach.as_ref(),
+            constraints_of(d, &commit.node_id),
+            now,
+        ));
+        let body = d.body(&commit.node_id).unwrap_or("");
+        let report = gate::check(&would_be, has_open_question(body));
+        if !task_problems(&report, None).is_empty() {
+            return false;
+        }
+    }
+    // The resolution rules run the gate on a new task; only the estimate is
+    // the framer's own demand.
+    r.new_node
+        .as_ref()
+        .filter(|n| n.grain == Grain::Task)
+        .and_then(|n| resolution_node(d, parent, n, now).approach)
+        .is_none_or(|a| a.estimated_lines > 0)
+}
+
+/// Why the framer may not commit the task `report` judged: its failed gate
+/// tests, and a missing estimate, which only a hand-made task may have.
+fn task_problems(report: &gate::GateReport, child: Option<&str>) -> Vec<String> {
+    let mut problems = gate_problems(report, child);
+    if !report.warnings.is_empty() {
+        let prefix = child.map(|c| format!("{c}: ")).unwrap_or_default();
+        problems.push(format!(
+            "{prefix}approach.estimated_lines is 0; a task must give an estimate"
+        ));
+    }
+    problems
+}
+
 /// The gate's failed tests, as feedback lines.
 fn gate_problems(report: &gate::GateReport, child: Option<&str>) -> Vec<String> {
     let prefix = child.map(|c| format!("{c}: ")).unwrap_or_default();
@@ -1576,6 +1630,7 @@ fn stored_approach(
         interfaces: Interfaces {
             changes: a.interfaces.changes.clone(),
             uses: a.interfaces.uses.clone(),
+            creates: a.interfaces.creates.clone(),
         },
         constraints_read,
         committed_at: Stamp::At(

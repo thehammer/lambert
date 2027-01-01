@@ -6,7 +6,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::schema::Node;
+use crate::schema::{Grain, Node};
 
 /// The most production (non-test) files a task may touch.
 /// A file is a test file when its path matches common test-file patterns;
@@ -35,6 +35,9 @@ pub struct GateTest {
 pub struct GateReport {
     pub passes: bool,
     pub tests: Vec<GateTest>,
+    /// What is worth knowing but does not fail the gate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl GateReport {
@@ -62,9 +65,18 @@ pub fn check(node: &Node, body_has_open_question: bool) -> GateReport {
         one_done_when(node),
         nothing_open(node, body_has_open_question),
     ];
+    let unestimated = node.grain == Grain::Task
+        && node
+            .approach
+            .as_ref()
+            .is_some_and(|a| a.estimated_lines == 0);
     GateReport {
         passes: tests.iter().all(|t| t.ok),
         tests,
+        warnings: unestimated
+            .then(|| "not estimated".to_string())
+            .into_iter()
+            .collect(),
     }
 }
 

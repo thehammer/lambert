@@ -2014,3 +2014,69 @@ fn lineage_without_a_session_id_is_missing_that_field() {
         ProblemCode::MissingField
     );
 }
+
+// ---------------------------------------------------------------------------
+// The approach's estimate and the names it creates
+// ---------------------------------------------------------------------------
+
+/// A valid task whose approach ends with `more` and whose interfaces hold
+/// `interfaces`.
+fn task_with_approach(interfaces: &str, more: &str) -> String {
+    format!(
+        "node_id: demo.probe\ntitle: Probe\ngrain: task\nstatus: ready\nparent_id: demo\n\
+         approach:\n  summary: Do the probe work.\n  commits_to: [one pass]\n  \
+         touches: [src/a.rs]\n  interfaces:\n    changes: []\n    uses: []\n{interfaces}  \
+         constraints_read: [demo]\n  committed_at: 2026-12-05\n{more}\
+         done_when: The probe answers.\ncreated: 2026-12-03\nupdated: 2026-12-05\n"
+    )
+}
+
+#[test]
+fn an_approach_without_creates_or_an_estimate_reads_as_creating_nothing_and_unestimated() {
+    let node = parse(&task_with_approach("", "")).expect("it loads");
+
+    let approach = node.approach.as_ref().unwrap();
+    assert!(approach.interfaces.creates.is_empty());
+    assert_eq!(approach.estimated_lines, 0);
+    let json = serde_json::to_value(&node).unwrap();
+    let interfaces = &json["approach"]["interfaces"];
+    assert!(interfaces.get("creates").is_none(), "{interfaces}");
+}
+
+#[test]
+fn the_names_an_approach_creates_are_read_from_the_file_and_serialised() {
+    let yaml = task_with_approach(
+        "    creates: [\"Widget::new\", \"Widget::draw\"]\n",
+        "  estimated_lines: 120\n",
+    );
+
+    let node = parse(&yaml).expect("it loads");
+
+    let approach = node.approach.as_ref().unwrap();
+    assert_eq!(approach.interfaces.creates, ["Widget::new", "Widget::draw"]);
+    assert_eq!(approach.estimated_lines, 120);
+    let json = serde_json::to_value(&node).unwrap();
+    assert_eq!(
+        json["approach"]["interfaces"]["creates"],
+        serde_json::json!(["Widget::new", "Widget::draw"])
+    );
+}
+
+#[test]
+fn an_estimate_too_large_for_32_bits_loads_as_the_largest_and_fails_the_gate() {
+    // Truncated to 32 bits these are 100 and 0.
+    for stored in ["4294967396", "4294967296"] {
+        let yaml = task_with_approach("", &format!("  estimated_lines: {stored}\n"));
+
+        let node = parse(&yaml).unwrap_or_else(|p| panic!("{stored} must load: {p:?}"));
+
+        let approach = node.approach.as_ref().unwrap();
+        assert_eq!(approach.estimated_lines, u32::MAX, "{stored}");
+        let report = lambert_core::gate::check(&node, false);
+        assert!(!report.passes, "{stored}: {:?}", report.tests);
+        assert!(report
+            .tests
+            .iter()
+            .any(|t| t.test == "touches_count" && !t.ok));
+    }
+}

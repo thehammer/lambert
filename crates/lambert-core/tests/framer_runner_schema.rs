@@ -244,6 +244,7 @@ fn approach_draft() -> ApproachDraft {
         commits_to: vec!["cache keys are per tenant".into()],
         touches: vec!["src/list.rs".into()],
         interfaces: InterfacesDraft {
+            creates: vec![],
             changes: vec!["list() gains a page argument".into()],
             uses: vec!["Cache::get".into()],
         },
@@ -1269,6 +1270,7 @@ fn every_assessment_the_rust_type_can_serialise_satisfies_the_frame_node_schema(
             commits_to: vec![],
             touches: vec![],
             interfaces: InterfacesDraft {
+                creates: vec![],
                 changes: vec![],
                 uses: vec![],
             },
@@ -1387,5 +1389,72 @@ fn the_schemas_name_every_field_the_rust_types_serialise() {
     for key in full.as_object().unwrap().keys() {
         let ex = json!({ "resolutions": [with(&full, "", key, full[key].clone())] });
         assert_valid(&resolve, &ex);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The estimate is required of every approach a step gives; creates is not
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_approach_in_a_frame_node_answer_requires_its_estimated_lines() {
+    let schema = frame_node_schema();
+    assert_each_required(&schema, &task_json(), &[("/approach", "estimated_lines")]);
+    assert_each_required(
+        &schema,
+        &decompose_json(),
+        &[
+            ("/approach", "estimated_lines"),
+            ("/children/0/approach", "estimated_lines"),
+        ],
+    );
+}
+
+#[test]
+fn every_approach_in_a_resolve_answer_requires_its_estimated_lines() {
+    assert_each_required(
+        &resolve_schema(),
+        &resolve_json(),
+        &[
+            ("/resolutions/1/new_node/approach", "estimated_lines"),
+            ("/resolutions/1/commit/0/approach", "estimated_lines"),
+        ],
+    );
+}
+
+#[test]
+fn an_approach_without_estimated_lines_does_not_deserialise() {
+    let bare = without(&task_json(), "/approach", "estimated_lines");
+    let error = serde_json::from_value::<Assessment>(bare)
+        .expect_err("a step's estimate has no default")
+        .to_string();
+    assert!(error.contains("estimated_lines"), "{error}");
+
+    let commit = without(
+        &resolve_json()["resolutions"][1]["commit"][0],
+        "/approach",
+        "estimated_lines",
+    );
+    assert!(serde_json::from_value::<ApproachCommit>(commit).is_err());
+}
+
+#[test]
+fn the_names_an_approach_creates_may_be_given_or_left_out() {
+    let schema = frame_node_schema();
+    let named = with(
+        &task_json(),
+        "/approach/interfaces",
+        "creates",
+        json!(["Widget::new"]),
+    );
+    assert_each_optional(&schema, &named, &[("/approach/interfaces", "creates")]);
+
+    for (answer, expected) in [(named, vec!["Widget::new"]), (task_json(), vec![])] {
+        match serde_json::from_value::<Assessment>(answer).expect("deserialises") {
+            Assessment::Task { approach, .. } => {
+                assert_eq!(approach.interfaces.creates, expected)
+            }
+            other => panic!("expected a task, got {other:?}"),
+        }
     }
 }

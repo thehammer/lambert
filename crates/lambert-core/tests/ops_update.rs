@@ -1404,6 +1404,151 @@ fn a_changed_approach_upstream_puts_the_readers_in_approach_changed_upstream() {
 }
 
 // ===========================================================================
+// Approach: the estimate and the names it creates
+// ===========================================================================
+
+impl Rig {
+    /// `g.b` with a stored estimate of 120 that creates `Widget::new`.
+    fn with_sized_b() -> Rig {
+        let rig = Rig::new();
+        let text = swap(
+            &rig.text("g.b"),
+            "    uses: []\n",
+            "    uses: []\n    creates: [\"Widget::new\"]\n",
+        );
+        let text = swap(
+            &text,
+            "committed_at: 2026-12-05\n",
+            "committed_at: 2026-12-05\n  estimated_lines: 120\n",
+        );
+        rig.set_text("g.b", &text);
+        rig
+    }
+
+    /// The estimate and created names `g.b`'s file holds now.
+    fn sized_b(&self) -> (u64, Vec<String>) {
+        let approach = self.get("g.b")["approach"].clone();
+        let text = self.text("g.b");
+        let front = text.split("\n---\n").next().unwrap();
+        let yaml: serde_yaml::Value = serde_yaml::from_str(front).unwrap();
+        let stored = &yaml["approach"];
+        let estimate = stored["estimated_lines"].as_u64().unwrap_or(0);
+        let creates: Vec<String> = stored["interfaces"]["creates"]
+            .as_sequence()
+            .map(|s| s.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            approach["estimated_lines"].as_u64().unwrap_or(0),
+            estimate,
+            "get agrees with the file: {approach}"
+        );
+        (estimate, creates)
+    }
+}
+
+/// `g.b`'s stored approach with `change` made to what the caller sends.
+fn sized_b_sending(change: impl FnOnce(&mut Value)) -> Value {
+    let mut body = approach_b();
+    change(&mut body);
+    body
+}
+
+#[test]
+fn an_approach_change_that_leaves_out_the_estimate_and_creates_keeps_the_stored_ones() {
+    let without_interfaces = |body: &mut Value| {
+        body.as_object_mut().unwrap().remove("interfaces");
+    };
+    for leave_interfaces_out in [false, true] {
+        let rig = Rig::with_sized_b();
+        let body = sized_b_sending(|body| {
+            body["summary"] = json!("Do it another way.");
+            if leave_interfaces_out {
+                without_interfaces(body);
+            }
+        });
+
+        let out = rig.update(json!({ "node_id": "g.b", "approach": body, "reason": "Why." }));
+
+        assert_eq!(out["changed"], true);
+        assert_eq!(out["approach"]["summary"], "Do it another way.");
+        assert_eq!(
+            rig.sized_b(),
+            (120, vec!["Widget::new".to_string()]),
+            "interfaces left out: {leave_interfaces_out}"
+        );
+    }
+}
+
+#[test]
+fn an_explicit_zero_estimate_and_an_empty_creates_clear_the_stored_ones() {
+    let rig = Rig::with_sized_b();
+    let body = sized_b_sending(|body| {
+        body["estimated_lines"] = json!(0);
+        body["interfaces"]["creates"] = json!([]);
+    });
+
+    let out = rig.update(json!({ "node_id": "g.b", "approach": body, "reason": "Unsure now." }));
+
+    assert_eq!(out["changed"], true);
+    assert_eq!(rig.sized_b(), (0, Vec::new()));
+    assert!(
+        !rig.text("g.b").contains("creates"),
+        "an empty creates is not written"
+    );
+}
+
+#[test]
+fn changing_only_the_estimate_needs_a_reason_and_is_written() {
+    let rig = Rig::with_sized_b();
+    let body = sized_b_sending(|body| body["estimated_lines"] = json!(80));
+
+    rig.refused(
+        "reason_required",
+        json!({ "node_id": "g.b", "approach": body }),
+    );
+    let out = rig.update(json!({ "node_id": "g.b", "approach": body, "reason": "Smaller." }));
+
+    assert_eq!(out["changed"], true);
+    assert_eq!(rig.sized_b(), (80, vec!["Widget::new".to_string()]));
+    assert_eq!(rig.history("g.b").len(), 1);
+}
+
+#[test]
+fn changing_only_the_created_names_needs_a_reason_and_is_written() {
+    let rig = Rig::with_sized_b();
+    let body = sized_b_sending(|body| {
+        body["interfaces"]["creates"] = json!(["Widget::draw"]);
+    });
+
+    rig.refused(
+        "reason_required",
+        json!({ "node_id": "g.b", "approach": body }),
+    );
+    let out = rig.update(json!({ "node_id": "g.b", "approach": body, "reason": "Renamed." }));
+
+    assert_eq!(out["changed"], true);
+    assert_eq!(rig.sized_b(), (120, vec!["Widget::draw".to_string()]));
+    assert_eq!(rig.history("g.b").len(), 1);
+}
+
+#[test]
+fn sending_the_stored_estimate_and_creates_or_neither_changes_nothing() {
+    let sent_again = sized_b_sending(|body| {
+        body["estimated_lines"] = json!(120);
+        body["interfaces"]["creates"] = json!(["Widget::new"]);
+    });
+    for body in [sent_again, approach_b()] {
+        let rig = Rig::with_sized_b();
+        let before = rig.files();
+
+        let out = rig.update(json!({ "node_id": "g.b", "approach": body }));
+
+        assert_eq!(out["changed"], false, "{body}");
+        assert_eq!(rig.files(), before, "{body}");
+    }
+}
+
+// ===========================================================================
 // Requirements revised
 // ===========================================================================
 

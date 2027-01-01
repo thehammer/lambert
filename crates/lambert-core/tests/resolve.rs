@@ -449,6 +449,7 @@ fn approach(touches: &[&str]) -> Approach {
         commits_to: vec!["one pass".to_string()],
         touches: touches.iter().map(|t| t.to_string()).collect(),
         interfaces: Interfaces {
+            creates: vec![],
             changes: Vec::new(),
             uses: Vec::new(),
         },

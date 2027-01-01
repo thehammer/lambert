@@ -148,10 +148,11 @@ fn approach_draft() -> ApproachDraft {
         commits_to: vec!["direct".into()],
         touches: vec!["src/a.rs".into()],
         interfaces: InterfacesDraft {
+            creates: vec![],
             changes: vec!["a()".into()],
             uses: vec![],
         },
-        estimated_lines: 0,
+        estimated_lines: 40,
     }
 }
 

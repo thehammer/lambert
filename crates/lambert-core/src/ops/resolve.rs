@@ -7,16 +7,17 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::de::DeserializeOwned;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use super::{target, OpContext, ToolError};
+use crate::approach::{self, ReadOptions};
 use crate::conflicts::conflicts;
 use crate::editor::{FrontMatterText, YamlOut};
 use crate::engine::{set_updated_today, Engine, View};
 use crate::history::HistoryEntry;
 use crate::resolve::{plan, NewNode, ResolutionPlan, ResolveError, ResolveKind, ResolveRequest};
 use crate::scan::Repository;
-use crate::schema::{Approach, ConflictKind, Grain, Interfaces, Node, Pick, Stamp};
+use crate::schema::{Approach, ConflictKind, Grain, Node, Stamp};
 use crate::sources::LinkSources;
 use crate::write::{Changeset, FileOp};
 
@@ -106,6 +107,10 @@ fn node_file_bytes(node: &Node, body: &str) -> Vec<u8> {
             continue;
         }
         let out = match key.as_str() {
+            "approach" => node
+                .approach
+                .as_ref()
+                .map_or(YamlOut::Null, approach::to_yaml),
             "created" | "updated" => value
                 .as_str()
                 .and_then(|s| s.parse::<NaiveDate>().ok())
@@ -281,80 +286,29 @@ fn parse_new_node(value: &Value, now: DateTime<Utc>) -> Result<NewNode, ToolErro
 }
 
 fn parse_approach(value: &Value, now: DateTime<Utc>) -> Result<Approach, ToolError> {
-    let bad = |what: &str| invalid(format!("`new_node.approach` {what}"));
-    let obj = value.as_object().ok_or_else(|| bad("must be an object"))?;
-    let strings = |obj: &Map<String, Value>, key: &str| -> Result<Vec<String>, ToolError> {
-        match obj.get(key) {
-            None | Some(Value::Null) => Ok(Vec::new()),
-            Some(Value::Array(items)) => items
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(str::to_string)
-                        .ok_or_else(|| bad(&format!("`{key}` must be a list of strings")))
-                })
-                .collect(),
-            Some(_) => Err(bad(&format!("`{key}` must be a list of strings"))),
+    let now = Stamp::At(
+        crate::clock::rfc3339_central(now)
+            .parse()
+            .expect("the clock renders RFC 3339"),
+    );
+    let options = ReadOptions {
+        committed_at: true,
+        picks_at: Some(now),
+        null_is_absent: true,
+        ..ReadOptions::default()
+    };
+    let bad = |what: String| invalid(format!("`new_node.approach` {what}"));
+    let mut arg = approach::read(value, options).map_err(|e| {
+        if e.field.is_empty() {
+            bad(e.detail)
+        } else {
+            bad(format!("`{}` {}", e.field, e.detail))
         }
-    };
-    let text = |obj: &Map<String, Value>, key: &str| -> Result<String, ToolError> {
-        obj.get(key)
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| bad(&format!("needs a string `{key}`")))
-    };
-    let stamp = |obj: &Map<String, Value>| -> Result<Stamp, ToolError> {
-        match obj.get("at").or_else(|| obj.get("committed_at")) {
-            None | Some(Value::Null) => Ok(Stamp::At(
-                crate::clock::rfc3339_central(now)
-                    .parse()
-                    .expect("the clock renders RFC 3339"),
-            )),
-            Some(Value::String(s)) => s
-                .parse::<NaiveDate>()
-                .map(Stamp::Date)
-                .or_else(|_| s.parse().map(Stamp::At))
-                .map_err(|_| bad("has a timestamp that is neither a date nor RFC 3339")),
-            Some(_) => Err(bad("has a timestamp that is not a string")),
-        }
-    };
-    let interfaces = match obj.get("interfaces").and_then(Value::as_object) {
-        Some(i) => Interfaces {
-            changes: strings(i, "changes")?,
-            uses: strings(i, "uses")?,
-        },
-        None => Interfaces {
-            changes: Vec::new(),
-            uses: Vec::new(),
-        },
-    };
-    let picks = match obj.get("pick_reason") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|p| {
-                let p = p
-                    .as_object()
-                    .ok_or_else(|| bad("`pick_reason` holds objects"))?;
-                Ok(Pick {
-                    question: text(p, "question")?,
-                    chose: text(p, "chose")?,
-                    rejected: strings(p, "rejected")?,
-                    reason: text(p, "reason")?,
-                    at: stamp(p)?,
-                })
-            })
-            .collect::<Result<_, ToolError>>()?,
-        Some(_) => return Err(bad("`pick_reason` must be a list")),
-    };
-    Ok(Approach {
-        summary: text(obj, "summary")?,
-        commits_to: strings(obj, "commits_to")?,
-        touches: strings(obj, "touches")?,
-        interfaces,
-        constraints_read: strings(obj, "constraints_read")?,
-        committed_at: stamp(obj)?,
-        pick_reason: picks,
-        estimated_lines: 0,
-    })
+    })?;
+    if arg.summary.is_none() {
+        return Err(bad("needs a string `summary`".into()));
+    }
+    let constraints_read = arg.constraints_read.take().unwrap_or_default();
+    let committed_at = arg.committed_at.unwrap_or(now);
+    Ok(arg.into_approach(constraints_read, committed_at))
 }

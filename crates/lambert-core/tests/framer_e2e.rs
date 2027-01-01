@@ -204,6 +204,7 @@ fn task_child(suffix: &str, touches: &str) -> Value {
             "commits_to": ["one pass"],
             "touches": [touches],
             "interfaces": { "changes": [], "uses": [] },
+            "estimated_lines": 40,
         },
         "done_when": "The work is done.",
     })
@@ -230,6 +231,7 @@ fn task_answer(touches: &str) -> Value {
             "commits_to": ["one pass"],
             "touches": [touches],
             "interfaces": { "changes": [], "uses": [] },
+            "estimated_lines": 40,
         },
         "done_when": "The work is done.",
     })

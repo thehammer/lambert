@@ -18,6 +18,7 @@ use super::{
     Answer, AnswerInput, FrameStepper, NodeView, OptionDraft, Pick as PickStep, PickInput,
     StepError,
 };
+use crate::approach;
 use crate::clock::rfc3339_central;
 use crate::editor::YamlOut;
 use crate::events::schema::{EventRef, EventType};
@@ -316,6 +317,7 @@ fn record_pick(draft: &mut Draft, node_id: &str, pick: Pick) -> Result<(), StepE
             interfaces: Interfaces {
                 changes: Vec::new(),
                 uses: Vec::new(),
+                creates: Vec::new(),
             },
             constraints_read: Vec::new(),
             committed_at: pick.at,
@@ -326,7 +328,10 @@ fn record_pick(draft: &mut Draft, node_id: &str, pick: Pick) -> Result<(), StepE
     draft
         .edit(
             node_id,
-            vec![KeyEdit::Set("approach".into(), approach_out(&approach))],
+            vec![KeyEdit::Set(
+                "approach".into(),
+                approach::to_yaml(&approach),
+            )],
         )
         .map_err(draft_failed)
 }
@@ -351,49 +356,6 @@ fn block_on(draft: &mut Draft, node_id: &str, q: &Question) -> Result<(), StepEr
 
 fn draft_failed(e: DraftError) -> StepError {
     StepError::CliFailed(format!("draft: {e}"))
-}
-
-pub(super) fn approach_out(a: &Approach) -> YamlOut {
-    let mut block = vec![
-        ("summary".to_string(), YamlOut::str(&a.summary)),
-        (
-            "commits_to".to_string(),
-            YamlOut::strs(a.commits_to.clone()),
-        ),
-        ("touches".to_string(), YamlOut::strs(a.touches.clone())),
-        (
-            "interfaces".to_string(),
-            YamlOut::Map(vec![
-                (
-                    "changes".to_string(),
-                    YamlOut::strs(a.interfaces.changes.clone()),
-                ),
-                ("uses".to_string(), YamlOut::strs(a.interfaces.uses.clone())),
-            ]),
-        ),
-        (
-            "constraints_read".to_string(),
-            YamlOut::strs(a.constraints_read.clone()),
-        ),
-        ("committed_at".to_string(), stamp_out(&a.committed_at)),
-    ];
-    if !a.pick_reason.is_empty() {
-        let picks = a
-            .pick_reason
-            .iter()
-            .map(|p| {
-                YamlOut::Map(vec![
-                    ("question".to_string(), YamlOut::str(&p.question)),
-                    ("chose".to_string(), YamlOut::str(&p.chose)),
-                    ("rejected".to_string(), YamlOut::strs(p.rejected.clone())),
-                    ("reason".to_string(), YamlOut::str(&p.reason)),
-                    ("at".to_string(), stamp_out(&p.at)),
-                ])
-            })
-            .collect();
-        block.push(("pick_reason".to_string(), YamlOut::List(picks)));
-    }
-    YamlOut::Map(block)
 }
 
 fn question_out(q: &Question) -> YamlOut {
@@ -423,14 +385,7 @@ fn question_out(q: &Question) -> YamlOut {
         map.push(("escalated_from".to_string(), YamlOut::str(from)));
     }
     if let Some(at) = &q.escalated_at {
-        map.push(("escalated_at".to_string(), stamp_out(at)));
+        map.push(("escalated_at".to_string(), approach::stamp_yaml(at)));
     }
     YamlOut::Map(map)
-}
-
-fn stamp_out(stamp: &Stamp) -> YamlOut {
-    match stamp {
-        Stamp::Date(d) => YamlOut::Date(*d),
-        Stamp::At(at) => YamlOut::Str(at.to_rfc3339()),
-    }
 }

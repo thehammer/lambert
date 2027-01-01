@@ -133,6 +133,9 @@ impl Serialize for Stamp {
 pub struct Interfaces {
     pub changes: Vec<String>,
     pub uses: Vec<String>,
+    /// Names this work makes that do not exist yet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub creates: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

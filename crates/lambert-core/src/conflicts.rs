@@ -11,7 +11,9 @@ use std::collections::{BTreeSet, HashSet};
 
 use serde::Serialize;
 
-use crate::schema::{ConflictKind, Grain, Node, Resolution, ResolutionKind, Stamp, Status};
+use crate::schema::{
+    ConflictKind, Grain, Interfaces, Node, Resolution, ResolutionKind, Stamp, Status,
+};
 use crate::tree::Tree;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -229,23 +231,28 @@ fn shared_files(a: &Node, b: &Node) -> Vec<String> {
     touched(a).intersection(&touched(b)).cloned().collect()
 }
 
-/// Names one side changes that the other changes or uses.
+/// Names one side creates or changes that the other creates, changes or uses.
 fn shared_names(a: &Node, b: &Node) -> Vec<String> {
     let (Some(x), Some(y)) = (&a.approach, &b.approach) else {
         return Vec::new();
     };
-    let set = |names: &[String]| -> BTreeSet<String> {
-        names
-            .iter()
+    let set = |lists: [&[String]; 2]| -> BTreeSet<String> {
+        lists
+            .into_iter()
+            .flatten()
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .collect()
     };
-    let (x_changes, y_changes) = (set(&x.interfaces.changes), set(&y.interfaces.changes));
-    let (x_uses, y_uses) = (set(&x.interfaces.uses), set(&y.interfaces.uses));
-    let mut shared: BTreeSet<String> = x_changes.intersection(&y_changes).cloned().collect();
-    shared.extend(x_changes.intersection(&y_uses).cloned());
-    shared.extend(y_changes.intersection(&x_uses).cloned());
+    let made = |i: &Interfaces| set([&i.creates, &i.changes]);
+    let (x_made, y_made) = (made(&x.interfaces), made(&y.interfaces));
+    let (x_uses, y_uses) = (
+        set([&x.interfaces.uses, &[]]),
+        set([&y.interfaces.uses, &[]]),
+    );
+    let mut shared: BTreeSet<String> = x_made.intersection(&y_made).cloned().collect();
+    shared.extend(x_made.intersection(&y_uses).cloned());
+    shared.extend(y_made.intersection(&x_uses).cloned());
     shared.into_iter().collect()
 }
 

@@ -168,6 +168,42 @@ fn only_frame_and_summarize_lineage_are_async() {
     }
 }
 
+#[test]
+fn node_create_publishes_the_estimate_and_the_created_names_in_a_closed_approach_schema() {
+    let all = descriptors();
+    let create = all
+        .iter()
+        .find(|d| d.name == "lambert.node_create")
+        .expect("node_create is described");
+    let approach = &create.input_schema["properties"]["approach"];
+    assert_eq!(approach["additionalProperties"], json!(false));
+    assert_eq!(approach["properties"]["estimated_lines"]["type"], "integer");
+    let interfaces = &approach["properties"]["interfaces"];
+    assert_eq!(interfaces["additionalProperties"], json!(false));
+    let creates = &interfaces["properties"]["creates"];
+    assert_eq!(creates["type"], "array");
+    assert_eq!(creates["items"]["type"], "string");
+}
+
+#[test]
+fn node_create_still_refuses_an_unknown_key_in_the_approach_or_its_interfaces() {
+    let rig = Rig::new();
+    for approach in [
+        json!({"summary": "S", "estimated_line": 4}),
+        json!({"summary": "S", "interfaces": {"create": []}}),
+        json!({"summary": "S", "interfaces": {"creates": [1]}}),
+    ] {
+        let args = json!({
+            "parent_id": "demo", "node_id": "demo.fresh", "title": "Fresh",
+            "grain": "goal", "approach": approach,
+        });
+        assert_eq!(
+            code_of(rig.call("lambert.node_create", args)),
+            "invalid_args"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Argument checking
 // ---------------------------------------------------------------------------

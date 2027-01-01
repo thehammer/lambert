@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use super::read::answer;
 use super::{target, OpContext, ToolError};
+use crate::approach::{self, ApproachArg, ReadOptions};
 use crate::board::Depth;
 use crate::clock::{rfc3339_central, today_central};
 use crate::editor::{FrontMatterText, YamlOut};
@@ -24,9 +25,7 @@ use crate::engine::{Engine, View};
 use crate::gate;
 use crate::history::HistoryEntry;
 use crate::scan::{has_open_question, Location, NodeFile, Repository};
-use crate::schema::{
-    Approach, BlockedReason, FramerMode, Grain, Interfaces, Node, Priority, Stamp, Status,
-};
+use crate::schema::{BlockedReason, FramerMode, Grain, Node, Priority, Stamp, Status};
 use crate::sources::{JobState, LinkSources};
 use crate::status::compute;
 use crate::tree::Tree;
@@ -118,16 +117,6 @@ struct Shared {
     blocked_reason: Option<String>,
 }
 
-struct ApproachArg {
-    summary: String,
-    commits_to: Vec<String>,
-    touches: Vec<String>,
-    changes: Vec<String>,
-    uses: Vec<String>,
-    constraints_read: Option<Vec<String>>,
-    committed_at: Option<Stamp>,
-}
-
 impl Request {
     /// The request in `args`, or the first `invalid_args`, `not_covered` or
     /// `not_found` it earns. Reads the file of a root.
@@ -178,7 +167,7 @@ impl Child {
             title: one_line(args, "title", "a child needs a one-line `title`")?,
             grain,
             body: text(args, "body"),
-            approach: args.get("approach").map(ApproachArg::parse).transpose()?,
+            approach: args.get("approach").map(parse_approach).transpose()?,
             done_when: text(args, "done_when"),
             after,
             shared,
@@ -242,48 +231,15 @@ impl Root {
     }
 }
 
-impl ApproachArg {
-    fn parse(value: &Value) -> Result<ApproachArg, ToolError> {
-        let committed_at = match value.get("committed_at").and_then(Value::as_str) {
-            None => None,
-            Some(s) => Some(parse_stamp(s).ok_or_else(|| {
-                invalid(format!(
-                    "approach.committed_at `{s}` is neither a date nor an RFC 3339 time"
-                ))
-            })?),
-        };
-        let interfaces = value.get("interfaces");
-        Ok(ApproachArg {
-            summary: text(value, "summary").unwrap_or_default(),
-            commits_to: strings(value.get("commits_to")),
-            touches: strings(value.get("touches")),
-            changes: strings(interfaces.and_then(|i| i.get("changes"))),
-            uses: strings(interfaces.and_then(|i| i.get("uses"))),
-            constraints_read: value.get("constraints_read").map(|v| strings(Some(v))),
-            committed_at,
-        })
-    }
-
-    /// The approach as committed: `committed_at` is now unless given.
-    fn commit(&self, constraints_read: Vec<String>, now: DateTime<Utc>) -> Approach {
-        Approach {
-            summary: self.summary.clone(),
-            commits_to: self.commits_to.clone(),
-            touches: self.touches.clone(),
-            interfaces: Interfaces {
-                changes: self.changes.clone(),
-                uses: self.uses.clone(),
-            },
-            constraints_read,
-            committed_at: self.committed_at.unwrap_or_else(|| {
-                let at = DateTime::parse_from_rfc3339(&rfc3339_central(now))
-                    .expect("the clock helper writes RFC 3339");
-                Stamp::At(at)
-            }),
-            pick_reason: Vec::new(),
-            estimated_lines: 0,
-        }
-    }
+/// The caller's approach. `constraints_read` may be left out; `committed_at`
+/// is now unless given.
+fn parse_approach(value: &Value) -> Result<ApproachArg, ToolError> {
+    let options = ReadOptions {
+        committed_at: true,
+        ..ReadOptions::default()
+    };
+    approach::read(value, options)
+        .map_err(|e| invalid(format!("approach.{} {}", e.field, e.detail)))
 }
 
 // ---------------------------------------------------------------------------
@@ -393,12 +349,17 @@ fn plan_child(
         after: c.after.clone(),
         blocked_on: c.shared.blocked_on.clone(),
         blocked_reason: c.shared.blocked_reason.clone().map(BlockedReason::Line),
-        approach: c.approach.as_ref().map(|a| {
+        approach: c.approach.clone().map(|mut a| {
             let read = a
                 .constraints_read
-                .clone()
+                .take()
                 .unwrap_or_else(|| committed_neighbours(tree, &c.parent_id));
-            a.commit(read, now)
+            let committed_at = a.committed_at.unwrap_or_else(|| {
+                let at = DateTime::parse_from_rfc3339(&rfc3339_central(now))
+                    .expect("the clock helper writes RFC 3339");
+                Stamp::At(at)
+            });
+            a.into_approach(read, committed_at)
         }),
         done_when: c.done_when.clone(),
         framer_mode: c.shared.framer_mode,
@@ -577,7 +538,7 @@ fn render_node(node: &Node) -> Result<String, ToolError> {
         set("blocked_reason", YamlOut::str(reason));
     }
     if let Some(a) = &node.approach {
-        set("approach", approach_yaml(a));
+        set("approach", approach::to_yaml(a));
     }
     if let Some(done_when) = &node.done_when {
         set("done_when", YamlOut::str(done_when));
@@ -613,30 +574,6 @@ fn render_node(node: &Node) -> Result<String, ToolError> {
         .with("problems", shown)
     })?;
     Ok(yaml)
-}
-
-fn approach_yaml(a: &Approach) -> YamlOut {
-    let stamp = match a.committed_at {
-        Stamp::Date(d) => YamlOut::Date(d),
-        Stamp::At(at) => YamlOut::str(at.to_rfc3339()),
-    };
-    YamlOut::Map(vec![
-        ("summary".into(), YamlOut::str(&a.summary)),
-        ("commits_to".into(), YamlOut::strs(&a.commits_to)),
-        ("touches".into(), YamlOut::strs(&a.touches)),
-        (
-            "interfaces".into(),
-            YamlOut::Map(vec![
-                ("changes".into(), YamlOut::strs(&a.interfaces.changes)),
-                ("uses".into(), YamlOut::strs(&a.interfaces.uses)),
-            ]),
-        ),
-        (
-            "constraints_read".into(),
-            YamlOut::strs(&a.constraints_read),
-        ),
-        ("committed_at".into(), stamp),
-    ])
 }
 
 /// The first `# ` heading of the file, without a leading `PRD:`.
@@ -732,13 +669,6 @@ fn enum_arg<T: serde::de::DeserializeOwned>(
             .map(Some)
             .map_err(|_| invalid(format!("`{key}` has a value Lambert does not know: {v}"))),
     }
-}
-
-fn parse_stamp(s: &str) -> Option<Stamp> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d")
-        .map(Stamp::Date)
-        .ok()
-        .or_else(|| DateTime::parse_from_rfc3339(s).map(Stamp::At).ok())
 }
 
 /// Whether `path` is a `.md` file directly in a root folder of `root`.

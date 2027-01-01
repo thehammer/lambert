@@ -582,6 +582,7 @@ impl Checker {
                 Some(i) => Interfaces {
                     changes: self.strings(i, "changes", "approach.interfaces.changes"),
                     uses: self.strings(i, "uses", "approach.interfaces.uses"),
+                    creates: self.strings(i, "creates", "approach.interfaces.creates"),
                 },
                 None => Interfaces::empty(),
             },
@@ -617,7 +618,10 @@ impl Checker {
             Some(_) => self.invalid("approach.pick_reason", "must be a list"),
         }
         let estimated_lines = match present(a, "estimated_lines") {
-            Some(serde_yaml::Value::Number(n)) => n.as_u64().unwrap_or(0) as u32,
+            // Saturate: a huge estimate must not wrap to a small one.
+            Some(serde_yaml::Value::Number(n)) => n
+                .as_u64()
+                .map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX)),
             _ => 0,
         };
         Approach {
@@ -722,6 +726,7 @@ impl Interfaces {
         Interfaces {
             changes: Vec::new(),
             uses: Vec::new(),
+            creates: Vec::new(),
         }
     }
 }

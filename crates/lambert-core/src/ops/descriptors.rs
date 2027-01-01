@@ -154,11 +154,21 @@ fn node_create() -> Value {
                         "properties": {
                             "changes": { "type": "array", "items": { "type": "string" } },
                             "uses": { "type": "array", "items": { "type": "string" } },
+                            "creates": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Names this task makes that do not exist yet.",
+                            },
                         },
                         "additionalProperties": false,
                     },
                     "constraints_read": { "type": "array", "items": { "type": "string" } },
                     "committed_at": { "type": "string" },
+                    "estimated_lines": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Estimated production lines changed; 0 is not estimated.",
+                    },
                 },
                 "additionalProperties": false,
             },
@@ -190,7 +200,11 @@ fn node_update() -> Value {
                 "items": { "type": "string" },
             },
             "blocked_reason": { "type": ["string", "null"] },
-            "approach": { "type": "object" },
+            "approach": {
+                "type": "object",
+                "description": "Replaces the approach. Takes `estimated_lines` and `interfaces.creates` \
+                    as node_create does; leaving either out keeps the stored value, `0` or `[]` clears it.",
+            },
             "done_when": { "type": "string" },
             "framer_mode": { "type": "string" },
             "superseded_by": { "type": ["string", "null"] },
@@ -271,7 +285,11 @@ fn resolve() -> Value {
             "first": { "type": "string" },
             "reason": { "type": "string" },
             "detail": { "type": "string" },
-            "new_node": { "type": "object" },
+            "new_node": {
+                "type": "object",
+                "description": "The node to create. Its `approach` takes `estimated_lines` and \
+                    `interfaces.creates` as node_create does.",
+            },
         }),
         &["node_id"],
     )

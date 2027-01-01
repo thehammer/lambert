@@ -22,6 +22,7 @@ use serde_json::Value;
 use serde_yaml::Value as Yaml;
 
 use super::draft::{Draft, DraftOp};
+use crate::approach;
 use crate::clock::today_central;
 use crate::conflicts::Conflict;
 use crate::editor::{FrontMatterText, YamlOut};
@@ -425,7 +426,10 @@ fn node_file_bytes(node: &Node, body: &str) -> Vec<u8> {
         if value.is_null() || value.as_sequence().is_some_and(Vec::is_empty) {
             continue;
         }
-        fm.set(key, &yaml_out(key, value));
+        match &node.approach {
+            Some(a) if key == "approach" => fm.set(key, &approach::to_yaml(a)),
+            _ => fm.set(key, &yaml_out(key, value)),
+        }
     }
     let mut out = String::from("---\n");
     out.push_str(&fm.render());
@@ -435,7 +439,7 @@ fn node_file_bytes(node: &Node, body: &str) -> Vec<u8> {
 }
 
 /// Keys whose string values are dates (or stamps) and are written as such.
-const DATE_KEYS: [&str; 5] = ["created", "updated", "committed_at", "at", "escalated_at"];
+const DATE_KEYS: [&str; 4] = ["created", "updated", "at", "escalated_at"];
 
 fn yaml_out(key: &str, value: &Yaml) -> YamlOut {
     match value {
