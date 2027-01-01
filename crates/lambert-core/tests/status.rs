@@ -26,13 +26,14 @@ use std::fs;
 
 use chrono::{DateTime, TimeZone, Utc};
 use common::{job, pr_facts, pr_url, FakeSources, JobFactsExt, PrFactsExt};
+use lambert_core::conflicts::{conflicts, ConflictDetail};
 use lambert_core::links::link_all;
 use lambert_core::scan::Repository;
 use lambert_core::schema::{Grain, Status};
 use lambert_core::sources::{JobFacts, JobState, PrStatus};
 use lambert_core::status::{
-    compute, sync_plan, Computed, FirstTry, FrameRunState, FrameRunView, NodeComputed, Progress,
-    Reason,
+    compute, sync_plan, Computed, FirstTry, FrameRunState, FrameRunView, HeldBy, NodeComputed,
+    Progress, Reason,
 };
 use lambert_core::tree::Tree;
 use tempfile::TempDir;
@@ -55,6 +56,9 @@ struct N {
     jobs: Vec<String>,
     prs: Vec<String>,
     superseded_by: Option<String>,
+    creates: Vec<String>,
+    changes: Vec<String>,
+    uses: Vec<String>,
 }
 
 impl N {
@@ -81,6 +85,9 @@ impl N {
             jobs: Vec::new(),
             prs: Vec::new(),
             superseded_by: None,
+            creates: Vec::new(),
+            changes: Vec::new(),
+            uses: Vec::new(),
         }
     }
 
@@ -113,6 +120,21 @@ impl N {
     /// File status `blocked`, waiting on the operator.
     fn operator_blocked(self) -> N {
         self.status("blocked").blocked_on(&["operator"])
+    }
+
+    fn creates(mut self, names: &[&str]) -> N {
+        self.creates = sv(names);
+        self
+    }
+
+    fn changes(mut self, names: &[&str]) -> N {
+        self.changes = sv(names);
+        self
+    }
+
+    fn uses(mut self, names: &[&str]) -> N {
+        self.uses = sv(names);
+        self
     }
 
     fn touches(mut self, files: &[&str]) -> N {
@@ -166,11 +188,18 @@ impl N {
                 .touches
                 .clone()
                 .unwrap_or_else(|| vec![format!("src/{}.rs", self.id)]);
+            let creates = if self.creates.is_empty() {
+                String::new()
+            } else {
+                format!("    creates: {}\n", flow(&self.creates))
+            };
             t.push_str(&format!(
                 "approach:\n  summary: Do the probe work in one pass.\n  commits_to: [one pass]\n  \
-                 touches: {}\n  interfaces:\n    changes: []\n    uses: []\n  \
+                 touches: {}\n  interfaces:\n    changes: {}\n    uses: {}\n{creates}  \
                  constraints_read: [cx]\n  committed_at: 2026-12-05\n",
                 flow(&touches),
+                flow(&self.changes),
+                flow(&self.uses),
             ));
         }
         if self.grain == "task" {
@@ -1722,4 +1751,762 @@ fn frame_run_states_serialise_in_snake_case() {
         let back: FrameRunState = serde_json::from_str(&format!("\"{text}\"")).unwrap();
         assert_eq!(back, state);
     }
+}
+
+// ---------------------------------------------------------------------------
+// L2: waits that reach across goals
+//
+// A goal's `after` is a wait on all its tasks, but a task only has to stand
+// still for the awaited work it shares a name with (a "join": something one
+// side creates or changes that the other creates, changes or uses). Otherwise
+// it is ready, and says which awaited entries it has started ahead of.
+// ---------------------------------------------------------------------------
+
+const NAME: &str = "Widget::new";
+
+/// Goal `cx.a` holding `a`, and goal `cx.b`, which comes after it, holding `b`.
+fn two_goals(a: N, b: N) -> Vec<N> {
+    vec![N::goal("cx.a"), a, N::goal("cx.b").after(&["cx.a"]), b]
+}
+
+/// What holds `id`, as sorted `(awaited id, sorted shared names)` pairs.
+fn holds(c: &Computed, id: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = node(c, id)
+        .held_by
+        .iter()
+        .map(|h: &HeldBy| {
+            let mut names = h.names.clone();
+            names.sort();
+            (h.node_id.clone(), names)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn hold(on: &str, names: &[&str]) -> (String, Vec<String>) {
+    (on.to_string(), sv(names))
+}
+
+/// `id` is blocked by exactly one hold, on `on`, over `names`.
+fn assert_held(c: &Computed, id: &str, on: &str, names: &[&str]) {
+    let n = node(c, id);
+    assert_eq!(n.status, Status::Blocked, "{id}");
+    assert_eq!(holds(c, id), vec![hold(on, names)], "{id}");
+    assert_eq!(n.blocked_on, sv(&[on]), "{id}");
+    assert!(!n.held_by[0].why.trim().is_empty(), "{id} says why");
+    assert!(n.ahead_of.is_empty(), "a blocked task is ahead of nothing");
+}
+
+/// `id` is ready, held by nothing, and has started ahead of `ahead`.
+fn assert_ready_ahead(c: &Computed, id: &str, ahead: &[&str]) {
+    let n = node(c, id);
+    assert_eq!(n.status, Status::Ready, "{id}: {:?}", n.blocked_on);
+    assert!(n.blocked_on.is_empty(), "{id}: {:?}", n.blocked_on);
+    assert!(n.held_by.is_empty(), "{id}: {:?}", n.held_by);
+    assert_eq!(n.ahead_of, sv(ahead), "{id}");
+}
+
+// L2-1
+
+#[test]
+fn a_task_using_a_name_that_an_awaited_goals_task_creates_is_held_naming_that_task_and_name() {
+    let c = computed(
+        &two_goals(
+            N::task("cx.a.a1").creates(&[NAME]),
+            N::task("cx.b.b1").uses(&[NAME]),
+        ),
+        &FakeSources::new(),
+    );
+
+    assert_held(&c, "cx.b.b1", "cx.a.a1", &[NAME]);
+    assert_eq!(status_of(&c, "cx.a.a1"), Status::Ready);
+    assert_eq!(status_of(&c, "cx.b"), Status::Blocked);
+}
+
+#[test]
+fn every_awaited_task_sharing_a_name_holds_and_each_is_listed_with_its_own_shared_names() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1").creates(&["Gear::spin", "Gear::stop"]),
+            N::task("cx.a.a2").changes(&["Lever::pull"]),
+            N::task("cx.a.a3").creates(&["Bell::ring"]),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1").uses(&["Gear::spin", "Lever::pull"]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked);
+    assert_eq!(
+        holds(&c, "cx.b.b1"),
+        vec![
+            hold("cx.a.a1", &["Gear::spin"]),
+            hold("cx.a.a2", &["Lever::pull"]),
+        ]
+    );
+    let mut blocked_on = node(&c, "cx.b.b1").blocked_on.clone();
+    blocked_on.sort();
+    assert_eq!(blocked_on, sv(&["cx.a.a1", "cx.a.a2"]));
+}
+
+#[test]
+fn a_held_task_becomes_ready_once_the_task_holding_it_is_done() {
+    let fake = FakeSources::new().with_job(done_job("job-a", 9));
+    let c = computed(
+        &two_goals(
+            N::task("cx.a.a1").creates(&[NAME]).jobs(&["job-a"]),
+            N::task("cx.b.b1").uses(&[NAME]),
+        ),
+        &fake,
+    );
+
+    assert_ready_ahead(&c, "cx.b.b1", &[]);
+}
+
+#[test]
+fn a_finished_task_in_an_unfinished_awaited_goal_holds_nothing() {
+    let fake = FakeSources::new().with_job(done_job("job-a", 9));
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1").creates(&[NAME]).jobs(&["job-a"]),
+            N::task("cx.a.a2"),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1").uses(&[NAME]),
+        ],
+        &fake,
+    );
+
+    assert_ready_ahead(&c, "cx.b.b1", &["cx.a"]);
+}
+
+#[test]
+fn an_abandoned_task_in_an_awaited_goal_holds_nothing() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1").creates(&[NAME]).abandoned(),
+            N::task("cx.a.a2"),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1").uses(&[NAME]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_ready_ahead(&c, "cx.b.b1", &["cx.a"]);
+}
+
+#[test]
+fn sharing_only_a_file_with_awaited_work_does_not_hold() {
+    let c = computed(
+        &two_goals(
+            N::task("cx.a.a1").touches(&["src/shared.rs"]),
+            N::task("cx.b.b1").touches(&["src/shared.rs"]),
+        ),
+        &FakeSources::new(),
+    );
+
+    assert_ready_ahead(&c, "cx.b.b1", &["cx.a"]);
+}
+
+// L2-2
+
+#[test]
+fn a_task_sharing_no_name_with_awaited_work_is_ready_and_has_started_ahead_of_the_awaited_goal() {
+    let c = computed(
+        &two_goals(
+            N::task("cx.a.a1").creates(&[NAME]),
+            N::task("cx.b.b1").uses(&["Other::thing"]),
+        ),
+        &FakeSources::new(),
+    );
+
+    assert_ready_ahead(&c, "cx.b.b1", &["cx.a"]);
+    assert!(
+        node(&c, "cx.a.a1").ahead_of.is_empty(),
+        "nothing above cx.a waits"
+    );
+}
+
+#[test]
+fn a_task_is_ahead_of_each_unfinished_awaited_entry_and_of_no_finished_one() {
+    let fake = FakeSources::new().with_job(done_job("job-d", 9));
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1"),
+            N::goal("cx.c"),
+            N::task("cx.c.c1"),
+            N::goal("cx.d"),
+            N::task("cx.d.d1").jobs(&["job-d"]),
+            N::goal("cx.b").after(&["cx.a", "cx.d", "cx.c"]),
+            N::task("cx.b.b1"),
+        ],
+        &fake,
+    );
+
+    assert_ready_ahead(&c, "cx.b.b1", &["cx.a", "cx.c"]);
+}
+
+#[test]
+fn a_task_awaited_by_a_goal_holds_on_a_shared_name_and_is_otherwise_listed_as_ahead() {
+    let nodes = |b1: N| {
+        [
+            N::task("cx.x").creates(&[NAME]),
+            N::goal("cx.b").after(&["cx.x"]),
+            b1,
+        ]
+    };
+
+    let c = computed(
+        &nodes(N::task("cx.b.b1").uses(&[NAME])),
+        &FakeSources::new(),
+    );
+    assert_held(&c, "cx.b.b1", "cx.x", &[NAME]);
+
+    let c = computed(&nodes(N::task("cx.b.b1")), &FakeSources::new());
+    assert_ready_ahead(&c, "cx.b.b1", &["cx.x"]);
+}
+
+#[test]
+fn a_task_in_progress_says_what_it_has_started_ahead_of() {
+    let fake = FakeSources::new().with_job(jb("job-b", JobState::Running, 9));
+    let c = computed(
+        &two_goals(N::task("cx.a.a1"), N::task("cx.b.b1").jobs(&["job-b"])),
+        &fake,
+    );
+
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::InProgress);
+    assert_eq!(node(&c, "cx.b.b1").ahead_of, sv(&["cx.a"]));
+}
+
+// L2-3
+
+#[test]
+fn a_task_of_another_goal_named_in_after_blocks_until_it_is_done() {
+    let nodes = [
+        N::goal("cx.a"),
+        N::task("cx.a.a1").jobs(&["job-a"]),
+        N::goal("cx.b"),
+        N::task("cx.b.b1").after(&["cx.a.a1"]),
+    ];
+
+    for (what, fake) in [
+        ("not started", FakeSources::new()),
+        (
+            "running",
+            FakeSources::new().with_job(jb("job-a", JobState::Running, 9)),
+        ),
+    ] {
+        let c = computed(&nodes, &fake);
+        assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked, "{what}");
+        assert_eq!(node(&c, "cx.b.b1").blocked_on, sv(&["cx.a.a1"]), "{what}");
+    }
+
+    let c = computed(&nodes, &FakeSources::new().with_job(done_job("job-a", 9)));
+    assert_ready_ahead(&c, "cx.b.b1", &[]);
+}
+
+#[test]
+fn only_the_unfinished_tasks_of_other_goals_are_added_to_blocked_on_at_any_depth() {
+    let fake = FakeSources::new().with_job(done_job("job-a", 9));
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::goal("cx.a.sub"),
+            N::task("cx.a.sub.done").jobs(&["job-a"]),
+            N::task("cx.a.sub.open"),
+            N::goal("cx.b"),
+            N::goal("cx.b.sub"),
+            N::task("cx.b.sub.b1").after(&["cx.a.sub.done", "cx.a.sub.open"]),
+        ],
+        &fake,
+    );
+
+    assert_eq!(status_of(&c, "cx.b.sub.b1"), Status::Blocked);
+    assert_eq!(node(&c, "cx.b.sub.b1").blocked_on, sv(&["cx.a.sub.open"]));
+}
+
+#[test]
+fn an_abandoned_task_of_another_goal_counts_as_done_when_its_replacement_is_done() {
+    let nodes = [
+        N::goal("cx.a"),
+        N::task("cx.a.old").abandoned().superseded_by("cx.a.new"),
+        N::task("cx.a.new").jobs(&["job-n"]),
+        N::goal("cx.b"),
+        N::task("cx.b.b1").after(&["cx.a.old"]),
+    ];
+
+    let c = computed(&nodes, &FakeSources::new());
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked);
+    assert_eq!(node(&c, "cx.b.b1").blocked_on, sv(&["cx.a.old"]));
+
+    let c = computed(&nodes, &FakeSources::new().with_job(done_job("job-n", 9)));
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Ready);
+}
+
+#[test]
+fn a_goal_that_is_not_a_sibling_named_in_a_tasks_after_is_still_waited_for() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1"),
+            N::goal("cx.b"),
+            N::task("cx.b.b1").after(&["cx.a"]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked);
+    assert_eq!(node(&c, "cx.b.b1").blocked_on, sv(&["cx.a"]));
+}
+
+#[test]
+fn a_wait_on_a_task_that_has_since_become_a_goal_still_holds() {
+    let c = computed(
+        &[
+            N::goal("cx.g"),
+            N::goal("cx.g.a"),
+            N::task("cx.g.a.one"),
+            N::goal("cx.h"),
+            N::task("cx.h.x").after(&["cx.g.a"]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_eq!(status_of(&c, "cx.h.x"), Status::Blocked);
+    assert_eq!(node(&c, "cx.h.x").blocked_on, sv(&["cx.g.a"]));
+}
+
+#[test]
+fn a_loop_through_superseded_work_is_reported_and_nothing_in_it_is_ready() {
+    let world = World::new(&[
+        N::goal("cx.g").after(&["cx.h.old"]),
+        N::task("cx.g.t"),
+        N::goal("cx.h"),
+        N::task("cx.h.old").abandoned().superseded_by("cx.h.new"),
+        N::task("cx.h.new").after(&["cx.g.t"]),
+    ]);
+    let c = world.compute(&FakeSources::new());
+    let tree = world.tree();
+
+    assert_eq!(status_of(&c, "cx.g.t"), Status::Blocked);
+    assert_eq!(status_of(&c, "cx.h.new"), Status::Blocked);
+    assert!(!tree.problems("cx.h.new").is_empty());
+}
+
+#[test]
+fn an_awaited_goal_with_only_abandoned_tasks_holds_as_not_planned() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1").abandoned(),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1"),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked);
+    assert_eq!(node(&c, "cx.b.b1").blocked_on, sv(&["cx.a"]));
+}
+
+#[test]
+fn the_after_of_an_abandoned_task_closes_no_loop() {
+    let world = World::new(&[
+        N::goal("cx.g"),
+        N::task("cx.g.x").abandoned().after(&["cx.u"]),
+        N::task("cx.g.done").jobs(&["job-a"]),
+        N::task("cx.u").after(&["cx.g"]),
+    ]);
+    let c = world.compute(&FakeSources::new().with_job(done_job("job-a", 9)));
+
+    assert_eq!(status_of(&c, "cx.u"), Status::Ready);
+    assert!(world.tree().problems("cx.u").is_empty());
+}
+
+// The order of the reasons
+
+#[test]
+fn a_tasks_own_unfinished_after_comes_before_the_work_a_goal_above_waits_for() {
+    let c = computed(
+        &[
+            N::goal("cx.x"),
+            N::task("cx.x.x1"),
+            N::goal("cx.a"),
+            N::task("cx.a.a1").creates(&[NAME]),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1").uses(&[NAME]).after(&["cx.x.x1"]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked);
+    assert_eq!(node(&c, "cx.b.b1").blocked_on, sv(&["cx.x.x1"]));
+    assert!(node(&c, "cx.b.b1").ahead_of.is_empty());
+}
+
+#[test]
+fn a_wait_on_the_operator_comes_before_the_work_a_goal_above_waits_for() {
+    let c = computed(
+        &two_goals(
+            N::task("cx.a.a1").creates(&[NAME]),
+            N::task("cx.b.b1").uses(&[NAME]).operator_blocked(),
+        ),
+        &FakeSources::new(),
+    );
+
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked);
+    assert_eq!(node(&c, "cx.b.b1").blocked_on, sv(&["operator"]));
+    assert!(node(&c, "cx.b.b1").held_by.is_empty());
+    assert!(node(&c, "cx.b.b1").ahead_of.is_empty());
+}
+
+#[test]
+fn being_held_comes_before_an_unresolved_conflict_and_a_conflict_still_blocks_one_not_held() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1").creates(&[NAME]),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1").uses(&[NAME]).touches(&["src/shared.rs"]),
+            N::task("cx.b.b2").touches(&["src/shared.rs"]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_held(&c, "cx.b.b1", "cx.a.a1", &[NAME]);
+    assert_eq!(status_of(&c, "cx.b.b2"), Status::Blocked);
+    assert_eq!(node(&c, "cx.b.b2").blocked_on, sv(&["cx.b.b1"]));
+    assert!(node(&c, "cx.b.b2").held_by.is_empty());
+    assert!(node(&c, "cx.b.b2").ahead_of.is_empty());
+}
+
+// L2-5
+
+#[test]
+fn a_task_whose_job_decides_its_status_is_not_relabelled_when_a_goal_above_starts_waiting() {
+    let cases = [
+        (
+            "running",
+            jb("job-b", JobState::Running, 9),
+            Status::InProgress,
+        ),
+        ("finished", done_job("job-b", 9), Status::Done),
+        ("failed", jb("job-b", JobState::Failed, 9), Status::Blocked),
+    ];
+    for (what, j, expected) in cases {
+        let fake = FakeSources::new().with_job(j);
+        let b1 = || N::task("cx.b.b1").uses(&[NAME]).jobs(&["job-b"]);
+        let before = computed(
+            &[
+                N::goal("cx.a"),
+                N::task("cx.a.a1").creates(&[NAME]),
+                N::goal("cx.b"),
+                b1(),
+            ],
+            &fake,
+        );
+        let after = computed(&two_goals(N::task("cx.a.a1").creates(&[NAME]), b1()), &fake);
+
+        assert_eq!(status_of(&after, "cx.b.b1"), expected, "job {what}");
+        assert_eq!(status_of(&before, "cx.b.b1"), expected, "job {what}");
+        assert_eq!(
+            node(&after, "cx.b.b1").blocked_on,
+            node(&before, "cx.b.b1").blocked_on,
+            "job {what}"
+        );
+        assert!(node(&after, "cx.b.b1").held_by.is_empty(), "job {what}");
+    }
+}
+
+// L2-6
+
+#[test]
+fn an_awaited_goal_with_no_tasks_yet_holds_and_is_named_as_not_planned() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1"),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_held(&c, "cx.b.b1", "cx.a", &[]);
+    let why = &node(&c, "cx.b.b1").held_by[0].why;
+    assert!(why.contains("not been planned"), "{why}");
+}
+
+#[test]
+fn an_unplanned_goal_beneath_an_awaited_goal_holds_and_is_the_one_named() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1"),
+            N::goal("cx.a.later"),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1"),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_held(&c, "cx.b.b1", "cx.a.later", &[]);
+    let why = &node(&c, "cx.b.b1").held_by[0].why;
+    assert!(why.contains("not been planned"), "{why}");
+}
+
+#[test]
+fn an_awaited_goal_with_no_tasks_that_is_declared_done_holds_nothing() {
+    let c = computed(
+        &[
+            N::goal("cx.a").status("done"),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1"),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_ready_ahead(&c, "cx.b.b1", &[]);
+}
+
+// L2-7
+
+#[test]
+fn a_wait_is_followed_through_a_chain_of_goals() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1").creates(&[NAME]),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1"),
+            N::goal("cx.c").after(&["cx.b"]),
+            N::task("cx.c.c1").uses(&[NAME]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_held(&c, "cx.c.c1", "cx.a.a1", &[NAME]);
+    assert_ready_ahead(&c, "cx.b.b1", &["cx.a"]);
+}
+
+#[test]
+fn a_wait_declared_higher_up_reaches_tasks_in_nested_goals_on_both_sides() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::goal("cx.a.sub"),
+            N::task("cx.a.sub.a1").creates(&[NAME]),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::goal("cx.b.mid"),
+            N::goal("cx.b.mid.deep"),
+            N::task("cx.b.mid.deep.t").uses(&[NAME]),
+            N::task("cx.b.mid.deep.u"),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_held(&c, "cx.b.mid.deep.t", "cx.a.sub.a1", &[NAME]);
+    assert_ready_ahead(&c, "cx.b.mid.deep.u", &["cx.a"]);
+}
+
+#[test]
+fn an_awaited_tasks_own_wait_on_another_task_is_followed() {
+    let c = computed(
+        &[
+            N::goal("cx.x"),
+            N::task("cx.x.x1").creates(&[NAME]),
+            N::goal("cx.a"),
+            N::task("cx.a.a1").after(&["cx.x.x1"]),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1").uses(&[NAME]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_held(&c, "cx.b.b1", "cx.x.x1", &[NAME]);
+}
+
+#[test]
+fn the_waits_of_the_goals_above_an_awaited_task_are_followed() {
+    let c = computed(
+        &[
+            N::goal("cx.d"),
+            N::task("cx.d.d1").creates(&[NAME]),
+            N::goal("cx.c").after(&["cx.d"]),
+            N::task("cx.c.c1"),
+            N::goal("cx.a"),
+            N::task("cx.a.a1").after(&["cx.c.c1"]),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1").uses(&[NAME]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_held(&c, "cx.b.b1", "cx.d.d1", &[NAME]);
+}
+
+#[test]
+fn an_abandoned_awaited_goal_is_replaced_by_the_goal_that_superseded_it() {
+    let c = computed(
+        &[
+            N::goal("cx.a").abandoned().superseded_by("cx.c"),
+            N::task("cx.a.a1"),
+            N::goal("cx.c"),
+            N::task("cx.c.c1").creates(&[NAME]),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1").uses(&[NAME]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_held(&c, "cx.b.b1", "cx.c.c1", &[NAME]);
+}
+
+#[test]
+fn an_abandoned_awaited_goal_with_no_replacement_holds_nothing() {
+    let c = computed(
+        &[
+            N::goal("cx.a").abandoned(),
+            N::task("cx.a.a1").creates(&[NAME]),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1").uses(&[NAME]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_ready_ahead(&c, "cx.b.b1", &[]);
+}
+
+// L2-9
+
+fn with_name(n: N, list: &str, name: &str) -> N {
+    match list {
+        "creates" => n.creates(&[name]),
+        "changes" => n.changes(&[name]),
+        "uses" => n.uses(&[name]),
+        other => panic!("no interface list {other}"),
+    }
+}
+
+#[test]
+fn a_name_holds_across_goals_exactly_when_it_would_be_a_conflict_between_sibling_tasks() {
+    let lists = ["creates", "changes", "uses"];
+    let spellings = [
+        (NAME, NAME),
+        (NAME, "  Widget::new "),
+        (NAME, "widget::new"),
+    ];
+    for awaited in lists {
+        for waiting in lists {
+            for (left, right) in spellings {
+                let case = format!("{awaited} {left:?} / {waiting} {right:?}");
+
+                let siblings = World::new(&[
+                    with_name(N::task("cx.a"), awaited, left),
+                    with_name(N::task("cx.b"), waiting, right),
+                ]);
+                let conflict_names: Vec<String> = conflicts(&siblings.tree(), "cx")
+                    .conflicts
+                    .into_iter()
+                    .flat_map(|c| match c.detail {
+                        ConflictDetail::Names { names } => names,
+                        _ => Vec::new(),
+                    })
+                    .collect();
+
+                let c = computed(
+                    &two_goals(
+                        with_name(N::task("cx.a.a1"), awaited, left),
+                        with_name(N::task("cx.b.b1"), waiting, right),
+                    ),
+                    &FakeSources::new(),
+                );
+                let held_names: Vec<String> = node(&c, "cx.b.b1")
+                    .held_by
+                    .iter()
+                    .flat_map(|h| h.names.clone())
+                    .collect();
+
+                assert_eq!(held_names, conflict_names, "{case}");
+                let expected = if conflict_names.is_empty() {
+                    Status::Ready
+                } else {
+                    Status::Blocked
+                };
+                assert_eq!(status_of(&c, "cx.b.b1"), expected, "{case}");
+            }
+        }
+    }
+}
+
+// L2-4
+
+/// Compute on another thread, so a loop that never ends fails the test.
+fn computed_in_time(nodes: Vec<N>) -> Computed {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(computed(&nodes, &FakeSources::new()));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the computation did not finish over a loop of waits")
+}
+
+fn assert_none_ready(c: &Computed, ids: &[&str]) {
+    for id in ids {
+        assert_ne!(status_of(c, id), Status::Ready, "{id} is in a loop");
+    }
+}
+
+#[test]
+fn a_loop_through_goals_leaves_no_node_in_it_ready_even_without_a_shared_name() {
+    let c = computed_in_time(two_goals(
+        N::task("cx.a.a1").after(&["cx.b.b1"]),
+        N::task("cx.b.b1"),
+    ));
+
+    assert_none_ready(&c, &["cx.a", "cx.a.a1", "cx.b", "cx.b.b1"]);
+}
+
+#[test]
+fn a_loop_through_three_goals_leaves_no_task_in_it_ready() {
+    let c = computed_in_time(vec![
+        N::goal("cx.a"),
+        N::task("cx.a.a1").after(&["cx.c.c1"]),
+        N::goal("cx.b").after(&["cx.a"]),
+        N::task("cx.b.b1"),
+        N::goal("cx.c").after(&["cx.b"]),
+        N::task("cx.c.c1"),
+    ]);
+
+    assert_none_ready(&c, &["cx.a.a1", "cx.b.b1", "cx.c.c1"]);
+}
+
+#[test]
+fn two_tasks_of_different_goals_waiting_on_each_other_are_both_blocked() {
+    let c = computed_in_time(vec![
+        N::goal("cx.a"),
+        N::task("cx.a.a1").after(&["cx.b.b1"]),
+        N::goal("cx.b"),
+        N::task("cx.b.b1").after(&["cx.a.a1"]),
+    ]);
+
+    assert_eq!(status_of(&c, "cx.a.a1"), Status::Blocked);
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked);
+}
+
+#[test]
+fn two_tasks_of_one_goal_both_waiting_for_the_same_goal_are_not_a_loop() {
+    let c = computed_in_time(vec![
+        N::goal("cx.a"),
+        N::task("cx.a.a1"),
+        N::goal("cx.b").after(&["cx.a"]),
+        N::task("cx.b.b1"),
+        N::task("cx.b.b2"),
+    ]);
+
+    assert_ready_ahead(&c, "cx.b.b1", &["cx.a"]);
+    assert_ready_ahead(&c, "cx.b.b2", &["cx.a"]);
 }

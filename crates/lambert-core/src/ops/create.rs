@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::read::answer;
-use super::{target, OpContext, ToolError};
+use super::{refused_after, target, OpContext, ToolError};
 use crate::approach::{self, ApproachArg, ReadOptions};
 use crate::board::Depth;
 use crate::clock::today_central;
@@ -329,13 +329,9 @@ fn plan_child(
         ));
     }
     refuse_if_claimed(view, &c.node_id)?;
-    let siblings = tree.children(&c.parent_id);
     for id in &c.after {
-        if !siblings.iter().any(|s| s.node.node_id == *id) {
-            return Err(invalid(format!(
-                "`after` names {id}, which is not a child of {}",
-                c.parent_id
-            )));
+        if !tree.may_wait_for(&c.node_id, &c.parent_id, id) {
+            return Err(refused_after(id));
         }
     }
 

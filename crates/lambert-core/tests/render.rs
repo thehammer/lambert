@@ -943,3 +943,113 @@ impl Reparent for (String, String) {
         (id, t)
     }
 }
+
+// ---------------------------------------------------------------------------
+// L2: held and started-ahead tasks
+// ---------------------------------------------------------------------------
+
+/// A task that creates and uses the given names.
+fn task_naming(id: &str, creates: &[&str], uses: &[&str]) -> (String, String) {
+    let (id, text) = task(id, "ready", "");
+    let text = text.replace(
+        "    uses: []\n",
+        &format!("    uses: {}\n    creates: {}\n", flow(uses), flow(creates)),
+    );
+    (id, text)
+}
+
+/// Goal `cx.a` (task `a1`, creating `Widget::new`) and goal `cx.b`, after it,
+/// holding `b1`, which uses `uses`.
+fn waiting_goals(uses: &[&str]) -> Vec<(String, String)> {
+    vec![
+        goal("cx.a", "ready", ""),
+        task_naming("cx.a.a1", &["Widget::new"], &[]),
+        goal("cx.b", "ready", "after: [\"cx.a\"]\n"),
+        task_naming("cx.b.b1", &[], uses),
+    ]
+}
+
+fn row_and_answer(e: &Env, id: &str) -> [Value; 2] {
+    [row(e, id), node_json(input(e, id, &e.none))]
+}
+
+#[test]
+fn a_held_task_shows_what_holds_it_over_which_names_and_why() {
+    let e = env(waiting_goals(&["Widget::new"]));
+    for out in row_and_answer(&e, "cx.b.b1") {
+        assert_eq!(out["status"], "blocked", "{out}");
+        let held = out["held_by"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no held_by: {out}"));
+        assert_eq!(held.len(), 1, "{out}");
+        assert_eq!(held[0]["node_id"], "cx.a.a1");
+        assert_eq!(held[0]["names"], json!(["Widget::new"]));
+        assert!(!held[0]["why"].as_str().unwrap().is_empty());
+        assert!(out.get("ahead_of").is_none(), "{out}");
+        assert!(out.get("ahead_note").is_none(), "{out}");
+    }
+}
+
+#[test]
+fn a_task_held_by_unplanned_work_shows_no_names_and_says_it_has_not_been_planned() {
+    let e = env(vec![
+        goal("cx.a", "framing", ""),
+        goal("cx.b", "ready", "after: [\"cx.a\"]\n"),
+        task("cx.b.b1", "ready", ""),
+    ]);
+    let r = row(&e, "cx.b.b1");
+    assert_eq!(r["held_by"][0]["node_id"], "cx.a", "{r}");
+    assert_eq!(r["held_by"][0]["names"], json!([]));
+    assert!(r["held_by"][0]["why"]
+        .as_str()
+        .unwrap()
+        .contains("not been planned"));
+}
+
+#[test]
+fn a_task_started_ahead_of_a_goal_says_so_in_a_list_and_a_note() {
+    let e = env(waiting_goals(&["Other::thing"]));
+    for out in row_and_answer(&e, "cx.b.b1") {
+        assert_eq!(out["status"], "ready", "{out}");
+        assert_eq!(out["ahead_of"], json!(["cx.a"]), "{out}");
+        assert_eq!(out["ahead_note"], "started ahead of goal cx.a");
+        assert!(out.get("held_by").is_none(), "{out}");
+    }
+}
+
+#[test]
+fn the_note_names_every_goal_a_task_has_started_ahead_of() {
+    let e = env(vec![
+        goal("cx.a", "ready", ""),
+        task("cx.a.a1", "ready", ""),
+        goal("cx.c", "ready", ""),
+        task("cx.c.c1", "ready", ""),
+        goal("cx.b", "ready", "after: [\"cx.a\", \"cx.c\"]\n"),
+        task("cx.b.b1", "ready", ""),
+    ]);
+    let r = row(&e, "cx.b.b1");
+    assert_eq!(r["ahead_of"], json!(["cx.a", "cx.c"]), "{r}");
+    assert_eq!(r["ahead_note"], "started ahead of goal cx.a, goal cx.c");
+}
+
+#[test]
+fn the_note_calls_an_awaited_task_a_task() {
+    let e = env(vec![
+        task("cx.x", "ready", ""),
+        goal("cx.b", "ready", "after: [\"cx.x\"]\n"),
+        task("cx.b.b1", "ready", ""),
+    ]);
+    let r = row(&e, "cx.b.b1");
+    assert_eq!(r["ahead_of"], json!(["cx.x"]), "{r}");
+    assert_eq!(r["ahead_note"], "started ahead of task cx.x");
+}
+
+#[test]
+fn a_task_neither_held_nor_ahead_carries_none_of_the_three_keys() {
+    let e = env(small_tree());
+    for out in row_and_answer(&e, "cx.g.a") {
+        for key in ["held_by", "ahead_of", "ahead_note"] {
+            assert!(out.get(key).is_none(), "{key}: {out}");
+        }
+    }
+}

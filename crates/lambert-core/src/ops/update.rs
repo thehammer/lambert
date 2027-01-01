@@ -14,7 +14,7 @@ use std::fs;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
-use super::{target, OpContext, ToolError};
+use super::{refused_after, target, OpContext, ToolError};
 use crate::approach::{self, ReadOptions};
 use crate::clock::rfc3339_central;
 use crate::editor::{FrontMatterText, YamlOut};
@@ -232,8 +232,19 @@ impl<'a> Plan<'a> {
         };
         let mut after = Vec::new();
         for id in string_list(v, "after")? {
-            if !is_node_id(&id) || id == self.id() {
-                return invalid("after", format!("\"{id}\" is not the id of another node"));
+            // Only what this update adds is checked, so a file that already
+            // holds a bad entry can still be edited.
+            if !self.node.after.contains(&id) {
+                if !is_node_id(&id) {
+                    return invalid("after", format!("\"{id}\" is not a node id"));
+                }
+                let allowed =
+                    self.node.parent_id.as_deref().is_some_and(|parent| {
+                        self.view.tree().may_wait_for(self.id(), parent, &id)
+                    });
+                if !allowed {
+                    return Err(refused_after(&id));
+                }
             }
             if !after.contains(&id) {
                 after.push(id);

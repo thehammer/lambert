@@ -18,7 +18,7 @@ use crate::history::HistoryEntry;
 use crate::links::Links;
 use crate::scan::{NodeFile, Unregistered};
 use crate::schema::{BlockedReason, Grain, Node};
-use crate::status::{Computed, FrameRunView, Reason};
+use crate::status::{Computed, FrameRunView, NodeComputed, Reason};
 use crate::tree::Tree;
 
 /// Everything [`node_json`] needs, already computed.
@@ -196,11 +196,35 @@ fn row_fields(
         to_value(&attention.get(id).cloned().unwrap_or_default()),
     );
     row.insert("problems".into(), Value::Array(problems));
+    if let Some(c) = c {
+        insert_waits(&mut row, tree, c);
+    }
     row.insert(
         "operator_question".into(),
         operator_question(tree, id).map_or(Value::Null, Value::String),
     );
     Some(row)
+}
+
+/// `held_by`, `ahead_of` and its wording, each only when there is something.
+fn insert_waits(row: &mut Map<String, Value>, tree: &Tree, c: &NodeComputed) {
+    if !c.held_by.is_empty() {
+        row.insert("held_by".into(), to_value(&c.held_by));
+    }
+    if c.ahead_of.is_empty() {
+        return;
+    }
+    row.insert("ahead_of".into(), to_value(&c.ahead_of));
+    let named: Vec<String> = c
+        .ahead_of
+        .iter()
+        .map(|id| match tree.node(id).map(|f| f.node.grain) {
+            Some(Grain::Task) => format!("task {id}"),
+            _ => format!("goal {id}"),
+        })
+        .collect();
+    let note = format!("started ahead of {}", named.join(", "));
+    row.insert("ahead_note".into(), json!(note));
 }
 
 /// The question waiting on the operator: the node's own, else the first one

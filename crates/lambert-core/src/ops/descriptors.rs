@@ -177,7 +177,11 @@ fn node_create() -> Value {
                 "additionalProperties": false,
             },
             "done_when": { "type": "string" },
-            "after": { "type": "array", "items": { "type": "string" } },
+            "after": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Ids this node waits for: siblings, or tasks elsewhere under the same root.",
+            },
             "framer_mode": { "type": "string" },
             "blocked_on": { "type": "array", "items": { "type": "string" } },
             "blocked_reason": { "type": "string" },
@@ -198,7 +202,11 @@ fn node_update() -> Value {
             "title": { "type": "string" },
             "grain": { "type": "string" },
             "status": { "type": "string" },
-            "after": { "type": "array", "items": { "type": "string" } },
+            "after": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Ids this node waits for: siblings, or tasks elsewhere under the same root.",
+            },
             "blocked_on": {
                 "type": ["string", "array", "null"],
                 "items": { "type": "string" },

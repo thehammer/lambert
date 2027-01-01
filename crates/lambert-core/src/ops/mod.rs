@@ -325,3 +325,16 @@ fn type_matches(kind: &str, value: &Value) -> bool {
         _ => true,
     }
 }
+
+/// The refusal of an `after` entry a node may not name.
+fn refused_after(id: &str) -> ToolError {
+    ToolError::new(
+        "invalid_args",
+        format!(
+            "after: {id} cannot be waited for; `after` may name a sibling, or a task elsewhere \
+             under the same root (not the node itself, an ancestor or a descendant)"
+        ),
+    )
+    .with("key", "after")
+    .with("problem", "after_not_sibling")
+}

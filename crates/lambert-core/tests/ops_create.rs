@@ -961,19 +961,99 @@ fn an_id_claimed_by_two_files_is_refused_as_duplicate_node_id_and_no_file_change
     rig.refused(task_args("cx.core", "cx.core.twin"), "duplicate_node_id");
 }
 
-#[test]
-fn an_after_naming_a_node_that_is_not_a_sibling_is_refused_as_invalid_args() {
+/// The standard tree plus tasks and goals elsewhere: `cx.other.t`,
+/// `cx.other.sub` (holding `cx.other.sub.t`) and a second root with a task.
+fn cx_with_other_work() -> Rig {
     let rig = Rig::cx();
+    rig.put_node("cx.other.t", &Task::new("cx.other.t").text());
+    rig.put_node(
+        "cx.other.sub",
+        &goal_text("cx.other.sub", Some("cx.other"), "framing", ""),
+    );
+    rig.put_node("cx.other.sub.t", &Task::new("cx.other.sub.t").text());
+    rig.put_root("elsewhere", &goal_text("elsewhere", None, "framing", ""));
+    rig.put_node("elsewhere.t", &Task::new("elsewhere.t").text());
+    rig
+}
 
-    // A cousin, the parent itself, and a node that does not exist.
-    for after in ["cx.other", "cx.core", "cx.core.ghost"] {
+#[test]
+fn a_created_node_may_come_after_a_task_of_another_goal_and_the_task_waits_for_it() {
+    for target in ["cx.other.t", "cx.other.sub.t"] {
+        let rig = cx_with_other_work();
+        let args = with(
+            task_args("cx.core", "cx.core.fresh"),
+            "after",
+            json!([target]),
+        );
+
+        let answer = rig.create(args);
+
+        assert_eq!(answer["status"], "blocked", "{target}: {answer}");
+        assert_eq!(strings(&answer["blocked_on"]), [target]);
+        assert_eq!(answer["problems"], json!([]), "{target}");
+        assert_eq!(
+            file_front_matter(&created_path(&answer))["after"][0],
+            target
+        );
+    }
+}
+
+#[test]
+fn a_created_node_may_come_after_a_sibling_goal_and_a_task_elsewhere() {
+    let rig = cx_with_other_work();
+
+    let answer = rig.create(with(
+        goal_args("cx", "cx.fresh"),
+        "after",
+        json!(["cx.core", "cx.other.t"]),
+    ));
+
+    assert_eq!(answer["problems"], json!([]), "{answer}");
+}
+
+#[test]
+fn an_after_that_may_not_be_named_is_refused_as_invalid_args_saying_what_is_allowed() {
+    let rig = cx_with_other_work();
+
+    // Itself, its parent, its root, another root and that root's task, a goal
+    // that is not a sibling (at either depth), and a node that does not exist.
+    for after in [
+        "cx.core.fresh",
+        "cx.core",
+        "cx",
+        "elsewhere",
+        "elsewhere.t",
+        "cx.other",
+        "cx.other.sub",
+        "cx.core.ghost",
+    ] {
         let args = with(
             task_args("cx.core", "cx.core.fresh"),
             "after",
             json!([after]),
         );
-        rig.refused(args, "invalid_args");
+        let err = rig.refused(args, "invalid_args").to_json();
+        assert_eq!(err["problem"], "after_not_sibling", "{after}: {err}");
+        let detail = err["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("sibling") && detail.contains("task"),
+            "{after}: {detail}"
+        );
     }
+}
+
+#[test]
+fn one_bad_after_entry_among_good_ones_refuses_the_whole_create() {
+    let rig = cx_with_other_work();
+    let args = with(
+        task_args("cx.core", "cx.core.fresh"),
+        "after",
+        json!(["cx.core.b", "cx.other.t", "cx.other"]),
+    );
+
+    let err = rig.refused(args, "invalid_args");
+
+    assert_eq!(err.to_json()["problem"], "after_not_sibling");
 }
 
 #[test]

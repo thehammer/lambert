@@ -10,12 +10,12 @@
 //! from an unchanged computed status is a declaration or a hand edit, left alone
 //! and reported as drift.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::conflicts::unresolved_with;
+use crate::conflicts::{shared_names, unresolved_with};
 use crate::links::{LinkedJob, Links};
 use crate::schema::{Grain, Node, Status};
 use crate::sources::{JobState, PrStatus};
@@ -89,13 +89,31 @@ pub struct Activity {
     pub last_activity_at: Option<DateTime<Utc>>,
 }
 
+/// Unfinished work, awaited by a goal above a task, that holds the task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HeldBy {
+    pub node_id: String,
+    /// The shared names; empty when that work's names are not known.
+    pub names: Vec<String>,
+    pub why: String,
+}
+
+const SHARES_A_NAME: &str = "shares a name with this task";
+const NOT_PLANNED: &str = "has not been planned yet, so its names are not known";
+
 /// What [`compute`] derives for one node.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NodeComputed {
     pub status: Status,
     /// The declared entries, then the computed ones (`job:<id>`, siblings in
-    /// `after` not done, other sides of unresolved conflicts), each once.
+    /// `after` not done, work in `held_by`, other sides of unresolved
+    /// conflicts), each once.
     pub blocked_on: Vec<String>,
+    /// Tasks only: the work awaited by a goal above that holds it.
+    pub held_by: Vec<HeldBy>,
+    /// Tasks ready or in progress only: the unfinished entries, awaited by a
+    /// goal above, that it is ahead of.
+    pub ahead_of: Vec<String>,
     /// Goals with children only.
     pub progress: Option<Progress>,
     /// Goals with children only.
@@ -144,9 +162,11 @@ pub struct SyncPlan {
 ///   `job:<id>`; succeeded → `done` when its PR merged or it has none,
 ///   `in-progress` while the PR is open or unknown, `blocked` on `job:<id>` when
 ///   it closed unmerged. With no such job: no committed approach → `framing`;
-///   blocked on `operator` or a `question:` → `blocked`; an `after` sibling not
-///   done → `blocked` on those siblings; an unresolved conflict → `blocked` on
-///   the other sides; else `ready`.
+///   blocked on `operator` or a `question:` → `blocked`; an `after` entry not
+///   done → `blocked` on those entries; work awaited by a goal above that shares
+///   a name with it, or is not planned → `blocked` on that work; an unresolved
+///   conflict → `blocked` on the other sides; a loop through what it needs →
+///   `blocked`; else `ready`.
 /// - **A goal with children**: declared `abandoned`, or declared `blocked` on
 ///   `operator` or a `question:`, wins. Otherwise its children roll up: all
 ///   done or abandoned with one done → `done`; any in progress or done →
@@ -159,6 +179,7 @@ pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>)
         tree,
         links,
         memo: HashMap::new(),
+        waits: HashMap::new(),
         visiting: HashSet::new(),
     };
     let ids = unique_ids(tree);
@@ -169,7 +190,11 @@ pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>)
     let nodes = ids
         .iter()
         .map(|id| {
-            let computed = node_computed(tree, links, runs, &statuses.memo, id);
+            let mut computed = node_computed(tree, links, runs, &statuses.memo, id);
+            if let Some(waits) = statuses.waits.remove(*id) {
+                computed.held_by = waits.held_by;
+                computed.ahead_of = waits.ahead_of;
+            }
             (id.to_string(), computed)
         })
         .collect();
@@ -198,6 +223,8 @@ fn node_computed(
     NodeComputed {
         status,
         blocked_on,
+        held_by: Vec::new(),
+        ahead_of: Vec::new(),
         progress: framed.then(|| Progress {
             done: tasks_with(Status::Done),
             total: tasks.len(),
@@ -261,12 +288,21 @@ fn unique_ids(tree: &Tree) -> Vec<&str> {
 /// Each node's status with the `blocked_on` entries it computed, by node id.
 type Memo = HashMap<String, (Status, Vec<String>)>;
 
+/// A task's [`NodeComputed::held_by`] and [`NodeComputed::ahead_of`].
+#[derive(Default)]
+struct Waits {
+    held_by: Vec<HeldBy>,
+    ahead_of: Vec<String>,
+}
+
 /// Memoised status of each node.
 struct Statuses<'a> {
     tree: &'a Tree,
     links: &'a Links,
     memo: Memo,
-    /// Ids being computed, to cut `after` or `superseded_by` loops.
+    /// The waits of each task that has been computed and has any.
+    waits: HashMap<String, Waits>,
+    /// Ids being computed, to cut loops of parents.
     visiting: HashSet<String>,
 }
 
@@ -300,7 +336,12 @@ impl Statuses<'_> {
             return (Status::Abandoned, Vec::new());
         }
         if let Some(job) = self.deciding_job(id) {
-            return self.job_status(id, job);
+            let result = self.job_status(id, job);
+            if result.0 == Status::InProgress {
+                let ahead_of = self.awaited(id);
+                self.waits.entry(id.to_string()).or_default().ahead_of = ahead_of;
+            }
+            return result;
         }
         if node.approach.is_none() {
             return (Status::Framing, Vec::new());
@@ -308,34 +349,109 @@ impl Statuses<'_> {
         if waits_on_operator(node) {
             return (Status::Blocked, Vec::new());
         }
-        let siblings: Vec<String> = self
+        let waiting: Vec<String> = self
             .tree
-            .siblings(id)
+            .waits_for(id)
             .into_iter()
-            .map(|f| f.node.node_id.clone())
+            .filter(|a| !self.counts_as_done(a))
+            .map(str::to_string)
             .collect();
-        let mut waiting: Vec<String> = Vec::new();
-        for a in &node.after {
-            if siblings.contains(a) && !waiting.contains(a) && !self.counts_as_done(a) {
-                waiting.push(a.clone());
-            }
-        }
         if !waiting.is_empty() {
             return (Status::Blocked, waiting);
+        }
+        let awaited = self.awaited(id);
+        let held_by = self.held_by(node, &awaited);
+        if !held_by.is_empty() {
+            let on = held_by.iter().map(|h| h.node_id.clone()).collect();
+            self.waits.entry(id.to_string()).or_default().held_by = held_by;
+            return (Status::Blocked, on);
         }
         let others = unresolved_with(self.tree, id);
         if !others.is_empty() {
             return (Status::Blocked, others);
         }
+        // A task that needs itself can never be started in order.
+        let itself = HashSet::from([id]);
+        if self
+            .tree
+            .needs(id)
+            .iter()
+            .any(|n| self.tree.leads_to(n, &itself))
+        {
+            return (Status::Blocked, awaited);
+        }
+        self.waits.entry(id.to_string()).or_default().ahead_of = awaited;
         (Status::Ready, Vec::new())
     }
 
-    fn goal(&mut self, node: &Node) -> Status {
-        if node.status == Status::Abandoned {
-            return Status::Abandoned;
+    /// The `after` entries of the goals above `id` that are not done, nearest
+    /// goal first, each once. An abandoned entry stands for what superseded it,
+    /// and for nothing when nothing did.
+    fn awaited(&self, id: &str) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for goal in self.tree.ancestors(id) {
+            for entry in self.tree.waits_for(&goal.node.node_id) {
+                let Some(live) = self.tree.replacement(entry) else {
+                    continue;
+                };
+                if !self.done(live) && !out.iter().any(|o| o == live) {
+                    out.push(live.to_string());
+                }
+            }
         }
-        if node.status == Status::Blocked && waits_on_operator(node) {
-            return Status::Blocked;
+        out
+    }
+
+    /// The unfinished work behind `awaited` that shares a name with `task`, or
+    /// whose names are not known because it is not planned.
+    fn held_by(&self, task: &Node, awaited: &[String]) -> Vec<HeldBy> {
+        let mut out = Vec::new();
+        let mut seen: HashSet<&str> = HashSet::from([task.node_id.as_str()]);
+        let mut queue: VecDeque<&str> = awaited.iter().map(String::as_str).collect();
+        while let Some(next) = queue.pop_front() {
+            let Some(id) = self.tree.replacement(next) else {
+                continue;
+            };
+            if !seen.insert(id) || self.done(id) {
+                continue;
+            }
+            let Some(file) = self.tree.node(id) else {
+                continue;
+            };
+            queue.extend(self.tree.needs(id));
+            let (names, why) = match file.node.grain {
+                // A goal with live children is judged by them; with none, its
+                // work is still to be planned.
+                Grain::Goal
+                    if self
+                        .tree
+                        .children(id)
+                        .iter()
+                        .any(|kid| kid.node.status != Status::Abandoned) =>
+                {
+                    continue
+                }
+                Grain::Task if file.node.approach.is_some() => {
+                    let names = shared_names(task, &file.node);
+                    if names.is_empty() {
+                        continue;
+                    }
+                    (names, SHARES_A_NAME)
+                }
+                _ => (Vec::new(), NOT_PLANNED),
+            };
+            out.push(HeldBy {
+                node_id: id.to_string(),
+                names,
+                why: why.to_string(),
+            });
+        }
+        out
+    }
+
+    fn goal(&mut self, node: &Node) -> Status {
+        if let Some(declared) = declared_over_children(node) {
+            return declared;
         }
         let mut kids: Vec<String> = Vec::new();
         for f in self.tree.children(&node.node_id) {
@@ -348,15 +464,60 @@ impl Statuses<'_> {
     }
 
     /// Done, or abandoned in favour of a node that is done.
-    fn counts_as_done(&mut self, id: &str) -> bool {
-        match self.status(id) {
-            Status::Done => true,
-            Status::Abandoned => self
-                .tree
-                .node(id)
-                .and_then(|f| f.node.superseded_by.clone())
-                .is_some_and(|s| self.status(&s) == Status::Done),
-            _ => false,
+    fn counts_as_done(&self, id: &str) -> bool {
+        self.done(id)
+            || self.tree.node(id).is_some_and(|f| {
+                f.node.status == Status::Abandoned
+                    && f.node
+                        .superseded_by
+                        .as_deref()
+                        .is_some_and(|s| self.done(s))
+            })
+    }
+
+    /// Whether the computed status of `id` is `done`. It rests only on jobs,
+    /// declarations and children, never on what waits for what, so it can be
+    /// asked while statuses are still being computed. It must agree with
+    /// [`Statuses::status`], so both go through the same rules.
+    fn done(&self, id: &str) -> bool {
+        self.done_within(id, &mut HashSet::new())
+    }
+
+    fn done_within<'b>(&'b self, id: &'b str, above: &mut HashSet<&'b str>) -> bool {
+        let Some(file) = self.tree.node(id) else {
+            return false;
+        };
+        let node = &file.node;
+        if node.status == Status::Abandoned {
+            return false;
+        }
+        match node.grain {
+            Grain::Task => self
+                .deciding_job(id)
+                .is_some_and(|job| self.job_status(id, job).0 == Status::Done),
+            Grain::Goal if self.tree.is_framed(id) => {
+                if declared_over_children(node).is_some() || !above.insert(id) {
+                    return false;
+                }
+                // To the roll-up, any open status is as good as another here.
+                let kids: Vec<Status> = self
+                    .tree
+                    .children(id)
+                    .into_iter()
+                    .map(|kid| {
+                        if self.done_within(&kid.node.node_id, above) {
+                            Status::Done
+                        } else if kid.node.status == Status::Abandoned {
+                            Status::Abandoned
+                        } else {
+                            Status::Blocked
+                        }
+                    })
+                    .collect();
+                above.remove(id);
+                roll_up(&kids) == Status::Done
+            }
+            Grain::Goal => node.status == Status::Done,
         }
     }
 
@@ -387,6 +548,15 @@ impl Statuses<'_> {
             }
             _ => (Status::InProgress, Vec::new()),
         }
+    }
+}
+
+/// The declaration on a goal with children that wins over the roll-up, if any.
+fn declared_over_children(node: &Node) -> Option<Status> {
+    match node.status {
+        Status::Abandoned => Some(Status::Abandoned),
+        Status::Blocked if waits_on_operator(node) => Some(Status::Blocked),
+        _ => None,
     }
 }
 
