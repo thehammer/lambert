@@ -232,7 +232,7 @@ fn shared_files(a: &Node, b: &Node) -> Vec<String> {
 }
 
 /// Names one side creates or changes that the other creates, changes or uses.
-fn shared_names(a: &Node, b: &Node) -> Vec<String> {
+pub(crate) fn shared_names(a: &Node, b: &Node) -> Vec<String> {
     let (Some(x), Some(y)) = (&a.approach, &b.approach) else {
         return Vec::new();
     };

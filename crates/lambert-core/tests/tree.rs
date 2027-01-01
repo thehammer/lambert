@@ -909,3 +909,237 @@ fn a_goal_declaring_a_mode_does_not_change_a_sibling_that_declares_nothing() {
     );
     assert_eq!(tree.effective_framer_mode("calm"), FramerMode::StopAndAsk);
 }
+
+// ---------------------------------------------------------------------------
+// What `after` may name, and loops that run through goals
+// ---------------------------------------------------------------------------
+
+type Found = Vec<(&'static str, Vec<Problem>)>;
+
+/// The fixture plus the given nodes under `demo`, indexed on another thread so
+/// a loop that never ends fails the test. Returns each asked id's problems.
+fn problems_with(specs: Vec<Spec>, ids: &'static [&'static str]) -> Found {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (dir, repo) = fixture();
+        for spec in &specs {
+            write_child(&dir, "demo", spec);
+        }
+        let tree = Tree::build(&scan(&repo));
+        let found: Found = ids.iter().map(|&id| (id, tree.problems(id))).collect();
+        let _ = tx.send(found);
+    });
+    rx.recv_timeout(Duration::from_secs(20))
+        .expect("problems() did not return over a loop of waits")
+}
+
+fn goal_under_demo(id: &str) -> Spec {
+    Spec::goal(id, Some("demo"))
+}
+
+#[test]
+fn after_may_name_a_sibling_of_either_grain_or_a_task_elsewhere_under_the_same_root() {
+    let found = problems_with(
+        vec![
+            goal_under_demo("demo.p"),
+            Spec::goal("demo.p.deep", Some("demo.p")),
+            Spec::task("demo.p.deep.t", "demo.p.deep"),
+            goal_under_demo("demo.q"),
+            // A sibling goal, a cousin task and a task higher up the tree.
+            Spec::goal("demo.q.inner", Some("demo.q")),
+            Spec::task("demo.q.sibling", "demo.q").after(&["demo.q.inner"]),
+            Spec::task("demo.q.cousin", "demo.q").after(&["demo.p.deep.t"]),
+            Spec::task("demo.q.uncle", "demo.q").after(&["demo.client"]),
+            // A goal may name a task elsewhere too.
+            goal_under_demo("demo.r").after(&["demo.p.deep.t"]),
+        ],
+        &["demo.q.sibling", "demo.q.cousin", "demo.q.uncle", "demo.r"],
+    );
+
+    for (id, problems) in found {
+        assert!(problems.is_empty(), "{id}: {problems:?}");
+    }
+}
+
+#[test]
+fn after_naming_itself_an_ancestor_a_descendant_another_root_or_a_non_sibling_goal_is_flagged() {
+    let found = problems_with(
+        vec![
+            goal_under_demo("demo.p").after(&["demo.p.t"]),
+            Spec::task("demo.p.t", "demo.p"),
+            goal_under_demo("demo.q"),
+            Spec::task("demo.q.own", "demo.q").after(&["demo.q.own"]),
+            Spec::task("demo.q.parent", "demo.q").after(&["demo.q"]),
+            Spec::task("demo.q.root", "demo.q").after(&["demo"]),
+            Spec::task("demo.q.otherroot", "demo.q").after(&["quiet"]),
+            Spec::task("demo.q.unclegoal", "demo.q").after(&["demo.p"]),
+            Spec::task("demo.q.ghost", "demo.q").after(&["demo.q.never-written"]),
+        ],
+        &[
+            "demo.p",
+            "demo.q.own",
+            "demo.q.parent",
+            "demo.q.root",
+            "demo.q.otherroot",
+            "demo.q.unclegoal",
+            "demo.q.ghost",
+        ],
+    );
+
+    for (id, problems) in found {
+        assert!(
+            problems.contains(&Problem::AfterNotSibling),
+            "{id}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn a_task_of_another_root_is_not_a_target_after_may_name() {
+    let (dir, repo) = fixture();
+    write_child(&dir, "quiet", &Spec::task("quiet.t", "quiet"));
+    write_child(
+        &dir,
+        "demo",
+        &Spec::task("demo.reaching", "demo").after(&["quiet.t"]),
+    );
+    let tree = Tree::build(&scan(&repo));
+
+    assert_eq!(
+        tree.problems("demo.reaching"),
+        vec![Problem::AfterNotSibling]
+    );
+}
+
+#[test]
+fn a_loop_through_goals_is_reported_on_the_nodes_whose_after_closes_it_and_no_others() {
+    let found = problems_with(
+        vec![
+            goal_under_demo("demo.p"),
+            Spec::task("demo.p.t", "demo.p").after(&["demo.q.t"]),
+            goal_under_demo("demo.q").after(&["demo.p"]),
+            Spec::task("demo.q.t", "demo.q"),
+        ],
+        &["demo.p", "demo.p.t", "demo.q", "demo.q.t"],
+    );
+
+    assert_eq!(
+        found,
+        vec![
+            ("demo.p", vec![]),
+            ("demo.p.t", vec![Problem::AfterCycle]),
+            ("demo.q", vec![Problem::AfterCycle]),
+            ("demo.q.t", vec![]),
+        ]
+    );
+}
+
+#[test]
+fn a_loop_between_tasks_of_nested_goals_is_reported_on_the_goal_and_task_that_close_it() {
+    let found = problems_with(
+        vec![
+            goal_under_demo("demo.p"),
+            Spec::goal("demo.p.sub", Some("demo.p")),
+            Spec::task("demo.p.sub.t", "demo.p.sub").after(&["demo.q.sub.t"]),
+            goal_under_demo("demo.q").after(&["demo.p"]),
+            Spec::goal("demo.q.sub", Some("demo.q")),
+            Spec::task("demo.q.sub.t", "demo.q.sub"),
+        ],
+        &[
+            "demo.p",
+            "demo.p.sub",
+            "demo.p.sub.t",
+            "demo.q",
+            "demo.q.sub",
+            "demo.q.sub.t",
+        ],
+    );
+
+    assert_eq!(
+        found,
+        vec![
+            ("demo.p", vec![]),
+            ("demo.p.sub", vec![]),
+            ("demo.p.sub.t", vec![Problem::AfterCycle]),
+            ("demo.q", vec![Problem::AfterCycle]),
+            ("demo.q.sub", vec![]),
+            ("demo.q.sub.t", vec![]),
+        ]
+    );
+}
+
+#[test]
+fn a_loop_through_three_goals_is_reported_on_every_after_in_it() {
+    let found = problems_with(
+        vec![
+            goal_under_demo("demo.p"),
+            Spec::task("demo.p.t", "demo.p").after(&["demo.r.t"]),
+            goal_under_demo("demo.q").after(&["demo.p"]),
+            Spec::task("demo.q.t", "demo.q"),
+            goal_under_demo("demo.r").after(&["demo.q"]),
+            Spec::task("demo.r.t", "demo.r"),
+        ],
+        &["demo.p.t", "demo.q", "demo.r"],
+    );
+
+    for (id, problems) in found {
+        assert_eq!(problems, vec![Problem::AfterCycle], "{id}");
+    }
+}
+
+#[test]
+fn two_tasks_of_different_goals_waiting_on_each_other_are_a_loop() {
+    let found = problems_with(
+        vec![
+            goal_under_demo("demo.p"),
+            Spec::task("demo.p.t", "demo.p").after(&["demo.q.t"]),
+            goal_under_demo("demo.q"),
+            Spec::task("demo.q.t", "demo.q").after(&["demo.p.t"]),
+        ],
+        &["demo.p.t", "demo.q.t"],
+    );
+
+    for (id, problems) in found {
+        assert_eq!(problems, vec![Problem::AfterCycle], "{id}");
+    }
+}
+
+#[test]
+fn waits_that_never_lead_back_to_themselves_are_not_reported_as_a_loop() {
+    let found = problems_with(
+        vec![
+            // Two siblings both waiting for a task of the goal that comes
+            // before theirs.
+            goal_under_demo("demo.p"),
+            Spec::task("demo.p.t", "demo.p"),
+            goal_under_demo("demo.q").after(&["demo.p"]),
+            Spec::task("demo.q.one", "demo.q").after(&["demo.p.t"]),
+            Spec::task("demo.q.two", "demo.q").after(&["demo.p.t"]),
+            // Tasks of two goals waiting in opposite directions, on different
+            // tasks.
+            goal_under_demo("demo.r"),
+            Spec::task("demo.r.out", "demo.r").after(&["demo.s.base"]),
+            Spec::task("demo.r.base", "demo.r"),
+            goal_under_demo("demo.s"),
+            Spec::task("demo.s.out", "demo.s").after(&["demo.r.base"]),
+            Spec::task("demo.s.base", "demo.s"),
+        ],
+        &[
+            "demo.p",
+            "demo.p.t",
+            "demo.q",
+            "demo.q.one",
+            "demo.q.two",
+            "demo.r",
+            "demo.r.out",
+            "demo.r.base",
+            "demo.s",
+            "demo.s.out",
+            "demo.s.base",
+        ],
+    );
+
+    for (id, problems) in found {
+        assert!(problems.is_empty(), "{id}: {problems:?}");
+    }
+}

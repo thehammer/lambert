@@ -224,6 +224,7 @@ struct Task {
     status: String,
     parent: Option<String>,
     touches: Vec<String>,
+    creates: Vec<String>,
     changes: Vec<String>,
     uses: Vec<String>,
     extra: String,
@@ -236,6 +237,7 @@ impl Task {
             status: "ready".to_string(),
             parent: None,
             touches: vec![format!("src/{id}.rs")],
+            creates: Vec::new(),
             changes: Vec::new(),
             uses: Vec::new(),
             extra: String::new(),
@@ -254,6 +256,11 @@ impl Task {
 
     fn touches(mut self, touches: &[&str]) -> Task {
         self.touches = owned(touches);
+        self
+    }
+
+    fn creates(mut self, names: &[&str]) -> Task {
+        self.creates = owned(names);
         self
     }
 
@@ -276,9 +283,14 @@ impl Task {
     fn text(&self) -> String {
         let root = self.id.split('.').next().unwrap();
         let parent = self.parent.clone().unwrap_or_else(|| parent_of(&self.id));
+        let creates = if self.creates.is_empty() {
+            String::new()
+        } else {
+            format!("    creates: {}\n", flow(&self.creates))
+        };
         let body = format!(
             "{}approach:\n  summary: Do the probe work in one pass.\n  commits_to: [one pass]\n  \
-             touches: {}\n  interfaces:\n    changes: {}\n    uses: {}\n  \
+             touches: {}\n  interfaces:\n    changes: {}\n    uses: {}\n{creates}  \
              constraints_read: [{root}]\n  committed_at: 2026-12-05\n\
              done_when: The probe is done.\n",
             self.extra,
@@ -2131,4 +2143,75 @@ fn a_warm_list_of_the_whole_tree_over_a_thousand_nodes_returns_within_two_second
     assert_eq!(ids(nodes_of(&list)).len(), ROOTS);
     assert_eq!(count_rows(nodes_of(&list)), ROOTS * 17);
     assert!(took < Duration::from_secs(2), "took {took:?}");
+}
+
+// ---------------------------------------------------------------------------
+// L2: held tasks, started-ahead tasks and loops through goals in the answers
+// ---------------------------------------------------------------------------
+
+/// Root `cx`, goal `cx.a` and goal `cx.b`, which comes after it.
+fn waiting_rig() -> Rig {
+    let rig = Rig::empty();
+    rig.put_root("cx", &root_text("cx", "ready", ""));
+    rig.put_node("cx.a", &goal_text("cx.a", "ready", ""));
+    rig.put_node("cx.b", &goal_text("cx.b", "ready", "after: [\"cx.a\"]\n"));
+    rig
+}
+
+#[test]
+fn get_and_list_say_what_holds_a_task_and_what_another_has_started_ahead_of() {
+    let rig = waiting_rig();
+    rig.put_task(Task::new("cx.a.a1").creates(&["Widget::new"]));
+    rig.put_task(Task::new("cx.b.held").uses(&["Widget::new"]));
+    rig.put_task(Task::new("cx.b.free"));
+
+    let list = rig.list(json!({ "flat": true }));
+    let nodes = nodes_of(&list);
+
+    for held in [row(nodes, "cx.b.held").clone(), rig.get("cx.b.held")] {
+        assert_eq!(held["status"], "blocked", "{held}");
+        assert_eq!(held["held_by"][0]["node_id"], "cx.a.a1", "{held}");
+        assert_eq!(held["held_by"][0]["names"], json!(["Widget::new"]));
+        assert!(held.get("ahead_of").is_none(), "{held}");
+    }
+    for free in [row(nodes, "cx.b.free").clone(), rig.get("cx.b.free")] {
+        assert_eq!(free["status"], "ready", "{free}");
+        assert_eq!(free["ahead_of"], json!(["cx.a"]), "{free}");
+        assert_eq!(free["ahead_note"], "started ahead of goal cx.a");
+        assert!(free.get("held_by").is_none(), "{free}");
+    }
+    assert!(row(nodes, "cx.a.a1").get("ahead_note").is_none());
+}
+
+#[test]
+fn list_and_get_finish_over_a_loop_through_goals_and_report_it() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rig = waiting_rig();
+        rig.put_task(Task::new("cx.a.a1").extra("after: [\"cx.b.b1\"]\n"));
+        rig.put_task(Task::new("cx.b.b1"));
+        let list = rig.list(json!({ "flat": true }));
+        let got = rig.get("cx.b.b1");
+        let _ = tx.send((list, got));
+    });
+    let (list, got) = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the reads did not finish over a loop of waits");
+    let nodes = nodes_of(&list);
+
+    for (id, looped) in [
+        ("cx.b", true),
+        ("cx.a.a1", true),
+        ("cx.a", false),
+        ("cx.b.b1", false),
+    ] {
+        let problems = strings(&row(nodes, id)["problems"]);
+        assert_eq!(
+            problems.contains(&"after_cycle".to_string()),
+            looped,
+            "{id}: {problems:?}"
+        );
+    }
+    assert_ne!(got["status"], "ready", "{got}");
+    assert_ne!(row(nodes, "cx.a.a1")["status"], "ready");
 }

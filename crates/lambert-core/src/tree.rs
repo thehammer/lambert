@@ -59,6 +59,8 @@ pub struct Tree {
     by_id: HashMap<String, Vec<usize>>,
     /// parent id -> indexes of its children, in display order.
     kids: HashMap<String, Vec<usize>>,
+    /// Files whose `after` closes a loop of [`Tree::needs`], computed once.
+    closes_loop: HashSet<usize>,
 }
 
 impl Tree {
@@ -77,7 +79,16 @@ impl Tree {
             .into_iter()
             .map(|(p, members)| (p, order_siblings(&files, members)))
             .collect();
-        Tree { files, by_id, kids }
+        let mut tree = Tree {
+            files,
+            by_id,
+            kids,
+            closes_loop: HashSet::new(),
+        };
+        tree.closes_loop = (0..tree.files.len())
+            .filter(|&i| tree.closes_a_loop(i))
+            .collect();
+        tree
     }
 
     /// Every node file, in path order.
@@ -229,6 +240,102 @@ impl Tree {
             .unwrap_or(FramerMode::StopAndAsk)
     }
 
+    /// Whether the node `node_id`, a child of `parent_id`, may name `target` in
+    /// its `after`: a sibling of any grain, or a task elsewhere under the same
+    /// root that is neither above nor beneath it. The node need not exist yet.
+    pub fn may_wait_for(&self, node_id: &str, parent_id: &str, target: &str) -> bool {
+        if node_id == target {
+            return false;
+        }
+        let Some(claimants) = self.by_id.get(target) else {
+            return false;
+        };
+        if claimants
+            .iter()
+            .any(|&j| self.files[j].node.parent_id.as_deref() == Some(parent_id))
+        {
+            return true;
+        }
+        let root = |id: &str| self.root_of(id).map(|f| f.node.node_id.as_str());
+        let above =
+            |upper: &str, id: &str| self.ancestors(id).iter().any(|f| f.node.node_id == upper);
+        self.files[claimants[0]].node.grain == Grain::Task
+            && root(parent_id).is_some_and(|r| root(target) == Some(r))
+            && target != parent_id
+            && !above(target, parent_id)
+            && !above(node_id, target)
+    }
+
+    /// The entries of `id`'s own `after` that it may name, each once.
+    pub fn waits_for(&self, id: &str) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for &i in self.by_id.get(id).into_iter().flatten() {
+            let n = &self.files[i].node;
+            let Some(parent) = &n.parent_id else { continue };
+            for a in &n.after {
+                if !out.contains(&a.as_str()) && self.may_wait_for(id, parent, a) {
+                    out.push(a);
+                }
+            }
+        }
+        out
+    }
+
+    /// What must be finished before `id` is: a task needs its own `after`
+    /// entries and those of every goal above it; a goal needs everything
+    /// beneath it, plus its own `after` entries.
+    pub fn needs(&self, id: &str) -> Vec<&str> {
+        let mut out = self.waits_for(id);
+        match self.node(id).map(|f| f.node.grain) {
+            Some(Grain::Task) => {
+                for goal in self.ancestors(id) {
+                    out.extend(self.waits_for(&goal.node.node_id));
+                }
+            }
+            _ => out.extend(
+                self.children(id)
+                    .into_iter()
+                    .map(|f| f.node.node_id.as_str()),
+            ),
+        }
+        out
+    }
+
+    /// Whether `from` is one of `targets` or reaches one through
+    /// [`Tree::needs`].
+    pub fn leads_to(&self, from: &str, targets: &HashSet<&str>) -> bool {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut stack = vec![from];
+        while let Some(cur) = stack.pop() {
+            if targets.contains(cur) {
+                return true;
+            }
+            if seen.insert(cur) {
+                stack.extend(self.needs(cur));
+            }
+        }
+        false
+    }
+
+    /// Whether an `after` entry of file `i` leads back to it or beneath it.
+    fn closes_a_loop(&self, i: usize) -> bool {
+        let node = &self.files[i].node;
+        if node.after.is_empty() {
+            return false;
+        }
+        let id = node.node_id.as_str();
+        let mut own: HashSet<&str> = HashSet::from([id]);
+        own.extend(
+            self.descendants(id)
+                .into_iter()
+                .map(|f| f.node.node_id.as_str()),
+        );
+        let allowed = self.waits_for(id);
+        node.after
+            .iter()
+            .any(|a| allowed.contains(&a.as_str()) && self.leads_to(a, &own))
+    }
+
     fn first(&self, id: &str) -> Option<usize> {
         self.by_id.get(id).map(|v| v[0])
     }
@@ -296,47 +403,21 @@ impl Tree {
         if orphan {
             out.push(Problem::Orphan);
         }
-        if n.after.iter().any(|a| !self.is_sibling(i, a)) {
+        let allowed = |a: &String| {
+            n.parent_id
+                .as_ref()
+                .is_some_and(|p| self.may_wait_for(id, p, a))
+        };
+        if !n.after.iter().all(allowed) {
             out.push(Problem::AfterNotSibling);
         }
-        if self.on_after_cycle(i) {
+        if self.closes_loop.contains(&i) {
             out.push(Problem::AfterCycle);
         }
         if n.grain == Grain::Task && self.has_children(id) {
             out.push(Problem::TaskHasChildren);
         }
         out
-    }
-
-    fn is_sibling(&self, i: usize, other_id: &str) -> bool {
-        let n = &self.files[i].node;
-        n.node_id != other_id
-            && n.parent_id.is_some()
-            && self.by_id.get(other_id).is_some_and(|v| {
-                v.iter()
-                    .any(|&j| self.files[j].node.parent_id == n.parent_id)
-            })
-    }
-
-    /// Whether `after` edges between siblings lead from the node back to itself.
-    fn on_after_cycle(&self, i: usize) -> bool {
-        let start = self.files[i].node.node_id.as_str();
-        let mut seen: HashSet<&str> = HashSet::new();
-        let mut stack = vec![i];
-        while let Some(cur) = stack.pop() {
-            for a in &self.files[cur].node.after {
-                if !self.is_sibling(cur, a) {
-                    continue;
-                }
-                if a == start {
-                    return true;
-                }
-                if seen.insert(a.as_str()) {
-                    stack.extend(self.by_id[a.as_str()].iter().copied());
-                }
-            }
-        }
-        false
     }
 }
 

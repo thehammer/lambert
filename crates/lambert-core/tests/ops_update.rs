@@ -1780,3 +1780,101 @@ fn a_conflict_after_the_revision_event_says_so_and_a_retry_writes_the_mirror_wit
     assert_eq!(rig.revisions("g").len(), 2);
     assert!(rig.text("g").contains("\ncurrent_epoch: 2\n"));
 }
+
+// ===========================================================================
+// What `after` may name: only newly added entries are checked
+// ===========================================================================
+
+/// The fixture plus `h.p.t`, a task of another goal under `h`.
+fn rig_with_a_cousin_task() -> Rig {
+    let rig = Rig::new();
+    rig.set_text(
+        "h.p.t",
+        &task_text(
+            "h.p.t",
+            "ready",
+            "",
+            &approach_block("pt", "h", false),
+            "The cousin is done.",
+        ),
+    );
+    rig
+}
+
+/// `g.b` with an `after` entry, written by hand, that names no node.
+fn rig_with_an_old_bad_after() -> Rig {
+    let rig = Rig::new();
+    let text = rig.text("g.b");
+    rig.set_text(
+        "g.b",
+        &swap(&text, "lineage:\n", "after: [g.ghost]\nlineage:\n"),
+    );
+    rig
+}
+
+#[test]
+fn a_task_may_be_updated_to_come_after_a_task_of_another_goal_and_then_waits_for_it() {
+    let rig = rig_with_a_cousin_task();
+
+    let out = rig.update(json!({ "node_id": "h.k.t", "after": ["h.p.t"] }));
+
+    assert_eq!(out["status"], "blocked", "{out}");
+    assert_eq!(strings(&out["blocked_on"]), ["h.p.t"]);
+    assert_eq!(out["problems"], json!([]), "{out}");
+    assert!(rig.text("h.k.t").contains("\nafter: [h.p.t]\n"));
+}
+
+#[test]
+fn an_update_adding_an_after_that_may_not_be_named_is_refused_saying_what_is_allowed() {
+    let rig = rig_with_a_cousin_task();
+    // Itself, its parent, its root, another root's nodes, goals that are not
+    // siblings, a node that does not exist, and (for a goal) a descendant.
+    let cases = [
+        ("h.k.t", "h.k.t"),
+        ("h.k.t", "h.k"),
+        ("h.k.t", "h"),
+        ("h.k.t", "other"),
+        ("h.k.t", "g.a"),
+        ("h.k.t", "h.e"),
+        ("h.k.t", "h.k.ghost"),
+        ("h.k", "h.k.t"),
+        ("h.k", "h.k"),
+    ];
+    for (id, target) in cases {
+        let err = rig
+            .refused("invalid_args", json!({ "node_id": id, "after": [target] }))
+            .to_json();
+        assert_eq!(
+            err["problem"], "after_not_sibling",
+            "{id} after {target}: {err}"
+        );
+        let detail = err["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("sibling") && detail.contains("task"),
+            "{id} after {target}: {detail}"
+        );
+    }
+}
+
+#[test]
+fn an_update_that_keeps_or_drops_an_old_bad_after_entry_succeeds() {
+    let rig = rig_with_an_old_bad_after();
+
+    rig.update(json!({ "node_id": "g.b", "after": ["g.ghost", "g.a"] }));
+    assert!(rig.text("g.b").contains("\nafter: [g.ghost, g.a]\n"));
+
+    rig.update(json!({ "node_id": "g.b", "after": ["g.a"] }));
+    assert!(rig.text("g.b").contains("\nafter: [g.a]\n"));
+}
+
+#[test]
+fn an_old_bad_after_entry_does_not_excuse_a_newly_added_one() {
+    let rig = rig_with_an_old_bad_after();
+
+    let err = rig.refused(
+        "invalid_args",
+        json!({ "node_id": "g.b", "after": ["g.ghost", "other"] }),
+    );
+
+    assert_eq!(err.to_json()["problem"], "after_not_sibling");
+}

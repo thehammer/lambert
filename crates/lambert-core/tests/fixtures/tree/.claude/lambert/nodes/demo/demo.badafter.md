@@ -4,7 +4,7 @@ title: Bad after
 grain: task
 status: ready
 parent_id: demo
-after: [demo.server.api]
+after: [quiet]
 approach:
   summary: Do the Bad after work in one pass.
   commits_to: [one pass]
