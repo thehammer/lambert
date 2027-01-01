@@ -17,7 +17,7 @@ use crate::engine::{set_updated_today, Engine, View};
 use crate::history::HistoryEntry;
 use crate::resolve::{plan, NewNode, ResolutionPlan, ResolveError, ResolveKind, ResolveRequest};
 use crate::scan::Repository;
-use crate::schema::{Approach, ConflictKind, Grain, Node, Stamp};
+use crate::schema::{Approach, ConflictKind, Grain, Node};
 use crate::sources::LinkSources;
 use crate::write::{Changeset, FileOp};
 
@@ -286,11 +286,7 @@ fn parse_new_node(value: &Value, now: DateTime<Utc>) -> Result<NewNode, ToolErro
 }
 
 fn parse_approach(value: &Value, now: DateTime<Utc>) -> Result<Approach, ToolError> {
-    let now = Stamp::At(
-        crate::clock::rfc3339_central(now)
-            .parse()
-            .expect("the clock renders RFC 3339"),
-    );
+    let now = approach::stamp_now(now);
     let options = ReadOptions {
         committed_at: true,
         picks_at: Some(now),

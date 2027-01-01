@@ -35,7 +35,7 @@ use super::{
     SiblingView, Step, StepError,
 };
 use crate::approach;
-use crate::clock::{rfc3339_central, today_central};
+use crate::clock::today_central;
 use crate::config::LambertSettings;
 use crate::conflicts::{self, Conflict};
 use crate::editor::YamlOut;
@@ -48,8 +48,7 @@ use crate::links::link_all;
 use crate::resolve::{self, NewNode, ResolutionPlan, ResolveKind, ResolveRequest};
 use crate::scan::has_open_question;
 use crate::schema::{
-    Approach, ConflictKind, Grain, Interfaces, Lineage, Node, Question, QuestionOption, Stamp,
-    Status,
+    Approach, ConflictKind, Grain, Interfaces, Lineage, Node, Question, QuestionOption, Status,
 };
 use crate::sources::{JobState, LinkSources};
 use crate::status::{self, FrameRunState};
@@ -1633,10 +1632,7 @@ fn stored_approach(
             creates: a.interfaces.creates.clone(),
         },
         constraints_read,
-        committed_at: Stamp::At(
-            DateTime::parse_from_rfc3339(&rfc3339_central(now))
-                .expect("rfc3339_central is RFC 3339"),
-        ),
+        committed_at: approach::stamp_now(now),
         pick_reason: prior.map(|p| p.pick_reason.clone()).unwrap_or_default(),
         estimated_lines: a.estimated_lines,
     }

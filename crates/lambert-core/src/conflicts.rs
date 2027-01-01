@@ -236,20 +236,16 @@ fn shared_names(a: &Node, b: &Node) -> Vec<String> {
     let (Some(x), Some(y)) = (&a.approach, &b.approach) else {
         return Vec::new();
     };
-    let set = |lists: [&[String]; 2]| -> BTreeSet<String> {
-        lists
+    fn set<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
+        names
             .into_iter()
-            .flatten()
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .collect()
-    };
-    let made = |i: &Interfaces| set([&i.creates, &i.changes]);
+    }
+    let made = |i: &Interfaces| set(i.creates.iter().chain(&i.changes));
     let (x_made, y_made) = (made(&x.interfaces), made(&y.interfaces));
-    let (x_uses, y_uses) = (
-        set([&x.interfaces.uses, &[]]),
-        set([&y.interfaces.uses, &[]]),
-    );
+    let (x_uses, y_uses) = (set(&x.interfaces.uses), set(&y.interfaces.uses));
     let mut shared: BTreeSet<String> = x_made.intersection(&y_made).cloned().collect();
     shared.extend(x_made.intersection(&y_uses).cloned());
     shared.extend(y_made.intersection(&x_uses).cloned());

@@ -4,9 +4,10 @@
 //! matter block. The tools that read differ in what they accept; [`ReadOptions`]
 //! names each difference. Reading a stored file is [`crate::validate`]'s job.
 
-use chrono::{DateTime, NaiveDate};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{Map, Value};
 
+use crate::clock::rfc3339_central;
 use crate::editor::YamlOut;
 use crate::schema::{Approach, Interfaces, Pick, Stamp};
 
@@ -78,6 +79,13 @@ impl ApproachArg {
             estimated_lines: self.estimated_lines.unwrap_or(0),
         }
     }
+}
+
+/// `now` as a stored stamp: the RFC 3339 time in Central.
+pub(crate) fn stamp_now(now: DateTime<Utc>) -> Stamp {
+    Stamp::At(
+        DateTime::parse_from_rfc3339(&rfc3339_central(now)).expect("rfc3339_central is RFC 3339"),
+    )
 }
 
 /// `YYYY-MM-DD` or an RFC 3339 time.

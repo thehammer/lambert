@@ -19,13 +19,13 @@ use super::read::answer;
 use super::{target, OpContext, ToolError};
 use crate::approach::{self, ApproachArg, ReadOptions};
 use crate::board::Depth;
-use crate::clock::{rfc3339_central, today_central};
+use crate::clock::today_central;
 use crate::editor::{FrontMatterText, YamlOut};
 use crate::engine::{Engine, View};
 use crate::gate;
 use crate::history::HistoryEntry;
 use crate::scan::{has_open_question, Location, NodeFile, Repository};
-use crate::schema::{BlockedReason, FramerMode, Grain, Node, Priority, Stamp, Status};
+use crate::schema::{BlockedReason, FramerMode, Grain, Node, Priority, Status};
 use crate::sources::{JobState, LinkSources};
 use crate::status::compute;
 use crate::tree::Tree;
@@ -354,11 +354,7 @@ fn plan_child(
                 .constraints_read
                 .take()
                 .unwrap_or_else(|| committed_neighbours(tree, &c.parent_id));
-            let committed_at = a.committed_at.unwrap_or_else(|| {
-                let at = DateTime::parse_from_rfc3339(&rfc3339_central(now))
-                    .expect("the clock helper writes RFC 3339");
-                Stamp::At(at)
-            });
+            let committed_at = a.committed_at.unwrap_or_else(|| approach::stamp_now(now));
             a.into_approach(read, committed_at)
         }),
         done_when: c.done_when.clone(),

@@ -25,7 +25,7 @@ use crate::gate;
 use crate::history::HistoryEntry;
 use crate::render::{self, NodeJsonInput};
 use crate::scan::NodeFile;
-use crate::schema::{Approach, BlockedReason, FramerMode, Grain, Node, Priority, Stamp, Status};
+use crate::schema::{Approach, BlockedReason, FramerMode, Grain, Node, Priority, Status};
 use crate::sources::{JobState, LinkSources};
 use crate::validate::{is_kebab, is_node_id, split, Split};
 use crate::write::{Changeset, FileOp, KeyEdit};
@@ -996,10 +996,7 @@ fn parse_approach(
             .get_or_insert_with(|| old.interfaces.creates.clone());
         arg.estimated_lines.get_or_insert(old.estimated_lines);
     }
-    let committed_at = Stamp::At(
-        DateTime::parse_from_rfc3339(&rfc3339_central(now)).expect("rfc3339_central is RFC 3339"),
-    );
-    Ok(arg.into_approach(constraints_read, committed_at))
+    Ok(arg.into_approach(constraints_read, approach::stamp_now(now)))
 }
 
 /// Whether two approaches commit to the same thing; `committed_at` is when,

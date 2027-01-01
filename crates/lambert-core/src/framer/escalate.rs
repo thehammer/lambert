@@ -19,11 +19,10 @@ use super::{
     StepError,
 };
 use crate::approach;
-use crate::clock::rfc3339_central;
 use crate::editor::YamlOut;
 use crate::events::schema::{EventRef, EventType};
 use crate::events::store::EventStore;
-use crate::schema::{Approach, FramerMode, Interfaces, Pick, Question, QuestionOption, Stamp};
+use crate::schema::{Approach, FramerMode, Interfaces, Pick, Question, QuestionOption};
 use crate::write::KeyEdit;
 
 /// A fork a stepper reported: what is undecided and the options it saw.
@@ -113,7 +112,7 @@ async fn pick_and_record(
         chose: chose.clone(),
         rejected: rejected.clone(),
         reason: reason.clone(),
-        at: stamp(cx.now),
+        at: approach::stamp_now(cx.now),
     };
     lock_draft(cx, |d| record_pick(d, node_id, pick))?;
     append(
@@ -254,14 +253,8 @@ fn question_for(cx: &EscalationCx<'_>, node_id: &str, fork: &Fork) -> Question {
             })
             .collect(),
         escalated_from: Some(node_id.to_string()),
-        escalated_at: Some(stamp(cx.now)),
+        escalated_at: Some(approach::stamp_now(cx.now)),
     }
-}
-
-fn stamp(now: DateTime<Utc>) -> Stamp {
-    Stamp::At(
-        DateTime::parse_from_rfc3339(&rfc3339_central(now)).expect("rfc3339_central is RFC 3339"),
-    )
 }
 
 fn lock_draft<R>(cx: &EscalationCx<'_>, f: impl FnOnce(&mut Draft) -> R) -> R {
