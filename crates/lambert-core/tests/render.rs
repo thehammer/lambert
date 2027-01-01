@@ -15,7 +15,7 @@ use std::fs;
 use std::path::Path;
 
 use chrono::{TimeZone, Utc};
-use common::{job, FakeSources, JobFactsExt};
+use common::{job, pr_facts, pr_url, FakeSources, JobFactsExt, PrFactsExt};
 use lambert_core::conflicts::conflicts;
 use lambert_core::gate::{check, MAX_PRODUCTION_FILES};
 use lambert_core::history::HistoryEntry;
@@ -24,7 +24,7 @@ use lambert_core::render::{
     list_json, node_json, row_json, with_ancestors, with_children, NodeJsonInput,
 };
 use lambert_core::scan::{Repository, Unregistered, UnregisteredReason};
-use lambert_core::sources::JobState;
+use lambert_core::sources::{JobState, Landed, PrStatus};
 use lambert_core::status::{compute, Computed, FrameRunState, FrameRunView, Reason};
 use lambert_core::tree::Tree;
 use serde_json::{json, Value};
@@ -1050,6 +1050,70 @@ fn a_task_neither_held_nor_ahead_carries_none_of_the_three_keys() {
     for out in row_and_answer(&e, "cx.g.a") {
         for key in ["held_by", "ahead_of", "ahead_note"] {
             assert!(out.get(key).is_none(), "{key}: {out}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Why merged work does not count as done
+// ---------------------------------------------------------------------------
+
+/// `cx.g` with one task whose job succeeded and whose PR merged and `landed` so.
+fn merged_env(landed: Landed) -> Env {
+    let url = pr_url("owner/repo", 7);
+    let fake = FakeSources::new()
+        .with_job(job("j1").state(JobState::Succeeded).pr_url(&url))
+        .with_pr(pr_facts(&url, PrStatus::Merged).landed(landed));
+    env_with(
+        vec![
+            goal("cx.g", "ready", ""),
+            task("cx.g.a", "ready", "mother_jobs: [\"j1\"]\n"),
+        ],
+        &fake,
+    )
+}
+
+fn assert_not_done_because(landed: Landed, expected: &str) {
+    let e = merged_env(landed);
+    for id in ["cx.g.a", "cx.g"] {
+        for shape in row_and_answer(&e, id) {
+            assert_eq!(shape["not_done_because"], expected, "{id}: {shape}");
+        }
+    }
+}
+
+#[test]
+fn a_merge_into_another_branch_is_explained_with_the_branch() {
+    assert_not_done_because(
+        Landed::No {
+            branch: Some("feature/base".to_string()),
+        },
+        "merged, not on main (merged into feature/base)",
+    );
+}
+
+#[test]
+fn a_merge_off_main_with_no_known_branch_is_explained_without_one() {
+    assert_not_done_because(Landed::No { branch: None }, "merged, not on main");
+}
+
+#[test]
+fn a_merge_not_known_to_be_on_main_is_explained_with_why() {
+    assert_not_done_because(
+        Landed::Unknown {
+            why: "offline".to_string(),
+        },
+        "merged; not known to be on main: offline",
+    );
+}
+
+#[test]
+fn a_node_done_on_main_carries_no_not_done_because_key() {
+    let e = merged_env(Landed::Yes);
+    for id in ["cx.g.a", "cx.g"] {
+        for shape in row_and_answer(&e, id) {
+            assert_eq!(shape["status"], "done");
+            assert!(shape.get("not_done_because").is_none(), "{id}: {shape}");
         }
     }
 }

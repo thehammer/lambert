@@ -30,7 +30,7 @@ use lambert_core::conflicts::{conflicts, ConflictDetail};
 use lambert_core::links::link_all;
 use lambert_core::scan::Repository;
 use lambert_core::schema::{Grain, Status};
-use lambert_core::sources::{JobFacts, JobState, PrStatus};
+use lambert_core::sources::{JobFacts, JobState, Landed, PrStatus};
 use lambert_core::status::{
     compute, sync_plan, Computed, FirstTry, FrameRunState, FrameRunView, HeldBy, NodeComputed,
     Progress, Reason,
@@ -1692,6 +1692,7 @@ fn reasons_serialise_in_snake_case() {
         (Reason::BlockedOnOperator, "blocked_on_operator"),
         (Reason::JobFailed, "job_failed"),
         (Reason::JobAwaiting, "job_awaiting"),
+        (Reason::MergedNotOnMain, "merged_not_on_main"),
         (Reason::UnresolvedConflict, "unresolved_conflict"),
         (Reason::ApproachChangedUpstream, "approach_changed_upstream"),
         (Reason::Stale, "stale"),
@@ -1715,6 +1716,7 @@ fn reasons_order_in_display_order() {
         Reason::BlockedOnOperator,
         Reason::JobFailed,
         Reason::JobAwaiting,
+        Reason::MergedNotOnMain,
         Reason::UnresolvedConflict,
         Reason::ApproachChangedUpstream,
         Reason::Stale,
@@ -2509,4 +2511,237 @@ fn two_tasks_of_one_goal_both_waiting_for_the_same_goal_are_not_a_loop() {
 
     assert_ready_ahead(&c, "cx.b.b1", &["cx.a"]);
     assert_ready_ahead(&c, "cx.b.b2", &["cx.a"]);
+}
+
+// ---------------------------------------------------------------------------
+// Done means the work reached the default branch
+// ---------------------------------------------------------------------------
+
+fn into_branch(branch: &str) -> Landed {
+    Landed::No {
+        branch: Some(branch.to_string()),
+    }
+}
+
+fn not_known(why: &str) -> Landed {
+    Landed::Unknown {
+        why: why.to_string(),
+    }
+}
+
+/// A succeeded job `job-1` whose own PR, number 7, merged and `landed` so.
+fn job_merged(landed: Landed) -> FakeSources {
+    let url = pr_url("owner/repo", 7);
+    FakeSources::new()
+        .with_job(done_job("job-1", 9).pr_url(&url))
+        .with_pr(
+            pr_facts(&url, PrStatus::Merged)
+                .merged_at(at(12, 0))
+                .landed(landed),
+        )
+}
+
+/// The task `cx.t` of `job-1`, with PR number 8 linked by hand.
+fn task_with_hand_pr() -> N {
+    N::task("cx.t")
+        .jobs(&["job-1"])
+        .prs(&[&pr_url("owner/repo", 8)])
+}
+
+fn merged_8() -> lambert_core::sources::PrFacts {
+    pr_facts(&pr_url("owner/repo", 8), PrStatus::Merged)
+}
+
+#[test]
+fn a_task_merged_into_another_branch_is_in_progress_and_says_which_branch() {
+    let n = lone(
+        N::task("cx.t").jobs(&["job-1"]),
+        &job_merged(into_branch("feature/base")),
+    );
+    assert_eq!(n.status, Status::InProgress);
+    assert_eq!(n.not_done_because, Some(into_branch("feature/base")));
+}
+
+#[test]
+fn a_task_whose_merge_is_not_known_to_be_on_main_is_in_progress_and_says_why() {
+    let n = lone(
+        N::task("cx.t").jobs(&["job-1"]),
+        &job_merged(not_known("the clone is behind")),
+    );
+    assert_eq!(n.status, Status::InProgress);
+    assert_eq!(n.not_done_because, Some(not_known("the clone is behind")));
+}
+
+#[test]
+fn a_host_that_does_not_say_whether_a_merge_landed_never_makes_a_task_done() {
+    let n = lone(
+        N::task("cx.t").jobs(&["job-1"]),
+        &job_merged(Landed::default()),
+    );
+    assert_eq!(n.status, Status::InProgress);
+    assert_eq!(n.not_done_because, Some(not_known("the host did not say")));
+}
+
+#[test]
+fn a_done_task_and_a_task_with_an_open_pr_give_no_reason_for_not_being_done() {
+    let done = lone(N::task("cx.t").jobs(&["job-1"]), &job_merged(Landed::Yes));
+    assert_eq!(done.status, Status::Done);
+    assert_eq!(done.not_done_because, None);
+
+    let url = pr_url("owner/repo", 7);
+    let open = with_job_and_pr(
+        FakeSources::new(),
+        done_job("job-1", 9).pr_url(&url),
+        PrStatus::Open,
+    );
+    let n = lone(N::task("cx.t").jobs(&["job-1"]), &open);
+    assert_eq!(n.not_done_because, None);
+}
+
+#[test]
+fn a_goal_is_not_done_while_a_task_beneath_it_is_merged_off_main_and_says_so() {
+    let nodes = [
+        N::goal("cx.g"),
+        N::task("cx.g.a").jobs(&["job-1"]),
+        N::task("cx.g.b").jobs(&["job-2"]),
+    ];
+    let fake = job_merged(into_branch("feature/base")).with_job(done_job("job-2", 9));
+    let c = computed(&nodes, &fake);
+    for id in ["cx.g", "cx"] {
+        assert_eq!(status_of(&c, id), Status::InProgress, "{id}");
+        assert_eq!(
+            node(&c, id).not_done_because,
+            Some(into_branch("feature/base")),
+            "{id}"
+        );
+    }
+    assert_eq!(node(&c, "cx.g.b").not_done_because, None);
+}
+
+#[test]
+fn a_goal_prefers_a_certain_off_main_reason_over_an_unknown_one() {
+    let other = pr_url("owner/repo", 9);
+    for (first, second) in [
+        (not_known("offline"), into_branch("feature/base")),
+        (into_branch("feature/base"), not_known("offline")),
+    ] {
+        let fake = job_merged(first)
+            .with_job(done_job("job-2", 9).pr_url(&other))
+            .with_pr(pr_facts(&other, PrStatus::Merged).landed(second));
+        let c = computed(
+            &[
+                N::goal("cx.g"),
+                N::task("cx.g.a").jobs(&["job-1"]),
+                N::task("cx.g.b").jobs(&["job-2"]),
+            ],
+            &fake,
+        );
+        assert_eq!(
+            node(&c, "cx.g").not_done_because,
+            Some(into_branch("feature/base"))
+        );
+    }
+}
+
+#[test]
+fn a_later_pr_on_main_linked_by_hand_completes_the_task_and_its_goal() {
+    for landed in [into_branch("feature/base"), not_known("offline")] {
+        let fake = job_merged(landed.clone()).with_pr(merged_8().merged_at(at(13, 0)));
+        let c = computed(
+            &[
+                N::goal("cx.g"),
+                N::task("cx.g.t")
+                    .jobs(&["job-1"])
+                    .prs(&[&pr_url("owner/repo", 8)]),
+            ],
+            &fake,
+        );
+        for id in ["cx.g.t", "cx.g", "cx"] {
+            assert_eq!(status_of(&c, id), Status::Done, "{id} after {landed:?}");
+            assert_eq!(node(&c, id).not_done_because, None, "{id}");
+        }
+    }
+}
+
+#[test]
+fn a_hand_linked_pr_on_main_counts_when_the_merge_times_cannot_show_it_is_earlier() {
+    for (what, second) in [
+        ("no merge time", merged_8()),
+        ("same merge time", merged_8().merged_at(at(12, 0))),
+    ] {
+        let fake = job_merged(into_branch("feature/base")).with_pr(second);
+        assert_eq!(
+            lone(task_with_hand_pr(), &fake).status,
+            Status::Done,
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_hand_linked_pr_does_not_complete_a_task_unless_it_is_on_main_and_not_earlier() {
+    let url = pr_url("owner/repo", 8);
+    for (what, second) in [
+        ("merged earlier", merged_8().merged_at(at(11, 0))),
+        (
+            "merged off main",
+            merged_8()
+                .merged_at(at(13, 0))
+                .landed(into_branch("feature/base")),
+        ),
+        (
+            "not known to be on main",
+            merged_8().merged_at(at(13, 0)).landed(not_known("offline")),
+        ),
+        (
+            "still open",
+            pr_facts(&url, PrStatus::Open).landed(Landed::Yes),
+        ),
+    ] {
+        let fake = job_merged(into_branch("feature/base")).with_pr(second);
+        assert_eq!(
+            lone(task_with_hand_pr(), &fake).status,
+            Status::InProgress,
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn a_pr_that_only_another_job_reported_does_not_complete_a_task() {
+    let older = pr_url("owner/repo", 8);
+    let fake = job_merged(into_branch("feature/base"))
+        .with_job(done_job("job-0", 8).pr_url(&older))
+        .with_pr(merged_8().merged_at(at(13, 0)));
+    let n = lone(N::task("cx.t").jobs(&["job-0", "job-1"]), &fake);
+    assert_eq!(n.status, Status::InProgress);
+}
+
+#[test]
+fn the_jobs_own_pr_listed_by_hand_under_another_spelling_does_not_vouch_for_itself() {
+    let own = pr_url("owner/repo", 7);
+    let spelled = "https://example.test/Owner/Repo/pull/7";
+    // Facts cached under the other spelling say it landed; they are not asked.
+    let fake = job_merged(into_branch("feature/base"))
+        .canonical(spelled, &own)
+        .with_pr(pr_facts(spelled, PrStatus::Merged));
+    let n = lone(
+        N::task("cx.t")
+            .jobs(&["job-1"])
+            .prs(&[spelled, "owner/repo#7"]),
+        &fake,
+    );
+    assert_eq!(n.status, Status::InProgress);
+}
+
+#[test]
+fn a_closed_job_pr_stays_blocked_even_with_a_hand_linked_pr_on_main() {
+    let own = pr_url("owner/repo", 7);
+    let fake = with_job_and_pr(
+        FakeSources::new(),
+        done_job("job-1", 9).pr_url(&own),
+        PrStatus::Closed,
+    )
+    .with_pr(merged_8());
+    assert_eq!(lone(task_with_hand_pr(), &fake).status, Status::Blocked);
 }

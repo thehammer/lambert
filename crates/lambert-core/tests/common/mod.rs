@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
-use lambert_core::sources::{DocPrint, JobFacts, JobState, LinkSources, PrFacts, PrStatus};
+use lambert_core::sources::{DocPrint, JobFacts, JobState, Landed, LinkSources, PrFacts, PrStatus};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -144,8 +144,14 @@ impl JobFactsExt for JobFacts {
     }
 }
 
+/// Cached facts for `url`. A merged PR landed on the default branch unless a
+/// test says otherwise with [`PrFactsExt::landed`].
 pub fn pr_facts(url: &str, status: PrStatus) -> PrFacts {
     PrFacts {
+        landed: match status {
+            PrStatus::Merged => Landed::Yes,
+            _ => Landed::default(),
+        },
         url: url.to_string(),
         title: Some(format!("PR {url}")),
         status,
@@ -157,6 +163,7 @@ pub fn pr_facts(url: &str, status: PrStatus) -> PrFacts {
 pub trait PrFactsExt: Sized {
     fn merged_at(self, at: DateTime<Utc>) -> Self;
     fn updated_at(self, at: DateTime<Utc>) -> Self;
+    fn landed(self, landed: Landed) -> Self;
 }
 
 impl PrFactsExt for PrFacts {
@@ -167,6 +174,11 @@ impl PrFactsExt for PrFacts {
 
     fn updated_at(mut self, at: DateTime<Utc>) -> Self {
         self.updated_at = Some(at);
+        self
+    }
+
+    fn landed(mut self, landed: Landed) -> Self {
+        self.landed = landed;
         self
     }
 }

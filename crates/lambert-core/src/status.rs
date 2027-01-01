@@ -16,9 +16,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::conflicts::{shared_names, unresolved_with};
-use crate::links::{LinkedJob, Links};
+use crate::links::{LinkedJob, LinkedPr, LinkedVia, Links};
 use crate::schema::{Grain, Node, Status};
-use crate::sources::{JobState, PrStatus};
+use crate::sources::{JobState, Landed, PrStatus};
 use crate::tree::Tree;
 
 /// The state of a frame run, as the run store records it.
@@ -51,6 +51,8 @@ pub enum Reason {
     BlockedOnOperator,
     JobFailed,
     JobAwaiting,
+    /// A task's pull request was merged somewhere other than main.
+    MergedNotOnMain,
     UnresolvedConflict,
     ApproachChangedUpstream,
     Stale,
@@ -121,6 +123,13 @@ pub struct NodeComputed {
     pub activity: Activity,
     /// `ready` tasks beneath the node.
     pub ready_tasks: usize,
+    /// Why merged work does not count as done: never [`Landed::Yes`]. A goal
+    /// not done takes it from the tasks beneath it, preferring a `No`.
+    pub not_done_because: Option<Landed>,
+    /// The status the node would have if every unknown [`Landed`] answer were
+    /// yes, when that differs from `status`: [`sync_plan`] does not move the
+    /// node away from it.
+    pub if_landed: Option<Status>,
 }
 
 /// Every node's computed values, by node id.
@@ -159,9 +168,10 @@ pub struct SyncPlan {
 /// - **A task**: declared `abandoned` stays so. Otherwise the latest linked job
 ///   (by `created_at`) that is neither `cancelled` nor `unknown` decides:
 ///   queued, ready, running or awaiting → `in-progress`; failed → `blocked` on
-///   `job:<id>`; succeeded → `done` when its PR merged or it has none,
-///   `in-progress` while the PR is open or unknown, `blocked` on `job:<id>` when
-///   it closed unmerged. With no such job: no committed approach → `framing`;
+///   `job:<id>`; succeeded → `done` when it has no PR, or its PR merged and
+///   reached main ([`Landed::Yes`]), or a PR listed by hand, merged no earlier,
+///   did; `in-progress` while the PR is open, unknown or merged without that;
+///   `blocked` on `job:<id>` when it closed unmerged. With no such job: no committed approach → `framing`;
 ///   blocked on `operator` or a `question:` → `blocked`; an `after` entry not
 ///   done → `blocked` on those entries; work awaited by a goal above that shares
 ///   a name with it, or is not planned → `blocked` on that work; an unresolved
@@ -175,17 +185,12 @@ pub struct SyncPlan {
 /// - **A goal without children** keeps its file status; jobs linked to it are
 ///   activity only.
 pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>) -> Computed {
-    let mut statuses = Statuses {
-        tree,
-        links,
-        memo: HashMap::new(),
-        waits: HashMap::new(),
-        visiting: HashSet::new(),
-    };
     let ids = unique_ids(tree);
-    for id in &ids {
-        statuses.status(id);
-    }
+    let mut statuses = Statuses::of(tree, links, &ids, false);
+    // A second pass reads every unknown answer as yes. Whatever differs does
+    // so only because of an unknown.
+    let if_landed =
+        (!statuses.unlanded.is_empty()).then(|| Statuses::of(tree, links, &ids, true).memo);
 
     let nodes = ids
         .iter()
@@ -195,6 +200,11 @@ pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>)
                 computed.held_by = waits.held_by;
                 computed.ahead_of = waits.ahead_of;
             }
+            computed.not_done_because = not_done_because(tree, &statuses, id);
+            computed.if_landed = if_landed
+                .as_ref()
+                .map(|memo| memo[*id].0)
+                .filter(|s| *s != computed.status);
             (id.to_string(), computed)
         })
         .collect();
@@ -232,7 +242,29 @@ fn node_computed(
         first_try: framed.then(|| first_try(links, memo, &tasks)),
         activity: activity(tree, links, runs, id),
         ready_tasks: tasks_with(Status::Ready),
+        not_done_because: None,
+        if_landed: None,
     }
+}
+
+/// A task's own answer, or, for a goal with children that is not done, one from
+/// the tasks beneath it: a `No` before an `Unknown`.
+fn not_done_because(tree: &Tree, statuses: &Statuses, id: &str) -> Option<Landed> {
+    if !tree.is_framed(id) {
+        return statuses.unlanded.get(id).cloned();
+    }
+    if statuses.memo[id].0.is_closed() {
+        return None;
+    }
+    let beneath: Vec<&Landed> = tasks_beneath(tree, &statuses.memo, id)
+        .into_iter()
+        .filter_map(|t| statuses.unlanded.get(t))
+        .collect();
+    beneath
+        .iter()
+        .find(|l| matches!(l, Landed::No { .. }))
+        .or_else(|| beneath.first())
+        .map(|l| (*l).clone())
 }
 
 /// Decide which computed statuses to write back (bet B4: edge-triggered).
@@ -245,6 +277,13 @@ fn node_computed(
 ///   differs.
 /// - **Computed unchanged** and the file differs: a declaration or a hand edit.
 ///   No write; drift.
+///
+/// One exception: a node whose status differs only because of an unknown
+/// ([`NodeComputed::if_landed`]), and whose file or remembered status is the
+/// one it would otherwise have (`done`, say, or `ready` for a task waiting on
+/// that work), is not written. Its remembered status is kept, so the next
+/// certain answer is compared with it. It is in drift only if the file was
+/// edited away from that remembered status.
 ///
 /// `new_last` holds the computed status of every considered node; ids of `last`
 /// that are no longer considered are dropped. The caller persists a node's
@@ -260,12 +299,25 @@ pub fn sync_plan(tree: &Tree, computed: &Computed, last: &HashMap<String, Status
         let Some(c) = computed.node(id) else {
             continue;
         };
+        let prev = last.get(id).copied();
+        if let Some(known) = c
+            .if_landed
+            .filter(|k| node.status == *k || prev == Some(*k))
+        {
+            if let Some(prev) = prev {
+                plan.new_last.insert(id.to_string(), prev);
+                if prev == known && node.status != known && node.status != c.status {
+                    plan.drift.insert(id.to_string());
+                }
+            }
+            continue;
+        }
         plan.new_last.insert(id.to_string(), c.status);
         if node.status == c.status {
             continue;
         }
-        match last.get(id) {
-            Some(&prev) if prev != c.status => plan.writes.push((id.to_string(), c.status)),
+        match prev {
+            Some(prev) if prev != c.status => plan.writes.push((id.to_string(), c.status)),
             _ => {
                 plan.drift.insert(id.to_string());
             }
@@ -302,11 +354,32 @@ struct Statuses<'a> {
     memo: Memo,
     /// The waits of each task that has been computed and has any.
     waits: HashMap<String, Waits>,
+    /// Tasks whose merged work does not count, with the answer why.
+    unlanded: HashMap<String, Landed>,
+    /// Read every unknown [`Landed`] answer as yes.
+    assume_landed: bool,
     /// Ids being computed, to cut loops of parents.
     visiting: HashSet<String>,
 }
 
-impl Statuses<'_> {
+impl<'a> Statuses<'a> {
+    /// The status of every node in `ids`.
+    fn of(tree: &'a Tree, links: &'a Links, ids: &[&str], assume_landed: bool) -> Self {
+        let mut statuses = Statuses {
+            tree,
+            links,
+            memo: HashMap::new(),
+            waits: HashMap::new(),
+            unlanded: HashMap::new(),
+            assume_landed,
+            visiting: HashSet::new(),
+        };
+        for id in ids {
+            statuses.status(id);
+        }
+        statuses
+    }
+
     fn status(&mut self, id: &str) -> Status {
         if let Some((s, _)) = self.memo.get(id) {
             return *s;
@@ -337,6 +410,9 @@ impl Statuses<'_> {
         }
         if let Some(job) = self.deciding_job(id) {
             let result = self.job_status(id, job);
+            if let Some(landed) = self.unlanded(id, job) {
+                self.unlanded.insert(id.to_string(), landed);
+            }
             if result.0 == Status::InProgress {
                 let ahead_of = self.awaited(id);
                 self.waits.entry(id.to_string()).or_default().ahead_of = ahead_of;
@@ -535,12 +611,10 @@ impl Statuses<'_> {
                 let Some(url) = job.facts.as_ref().and_then(|f| f.pr_url.as_deref()) else {
                     return (Status::Done, Vec::new());
                 };
-                let pr = self
-                    .links
-                    .node(id)
-                    .and_then(|l| l.prs.iter().find(|p| p.url == url))
-                    .map_or(PrStatus::Unknown, |p| p.status);
-                match pr {
+                match self.pr(id, url).map_or(PrStatus::Unknown, |p| p.status) {
+                    PrStatus::Merged if self.unlanded(id, job).is_some() => {
+                        (Status::InProgress, Vec::new())
+                    }
                     PrStatus::Merged => (Status::Done, Vec::new()),
                     PrStatus::Closed => blocked(),
                     PrStatus::Open | PrStatus::Unknown => (Status::InProgress, Vec::new()),
@@ -548,6 +622,61 @@ impl Statuses<'_> {
             }
             _ => (Status::InProgress, Vec::new()),
         }
+    }
+
+    fn pr(&self, id: &str, url: &str) -> Option<&LinkedPr> {
+        self.links.node(id)?.prs.iter().find(|p| p.url == url)
+    }
+
+    /// Why the merged pull request of a succeeded job does not make its task
+    /// done. `None` when there is no such pull request, when it reached main,
+    /// and when another one linked by hand carried the work there.
+    fn unlanded(&self, id: &str, job: &LinkedJob) -> Option<Landed> {
+        if job.state != JobState::Succeeded {
+            return None;
+        }
+        let url = job.facts.as_ref()?.pr_url.as_deref()?;
+        let own = self.pr(id, url)?;
+        if own.status != PrStatus::Merged {
+            return None;
+        }
+        let landed = own
+            .facts
+            .as_ref()
+            .map_or_else(Landed::default, |f| f.landed.clone());
+        if self.on_main(&landed) || self.carried_by_another(id, own) {
+            return None;
+        }
+        Some(landed)
+    }
+
+    fn on_main(&self, landed: &Landed) -> bool {
+        match landed {
+            Landed::Yes => true,
+            Landed::No { .. } => false,
+            Landed::Unknown { .. } => self.assume_landed,
+        }
+    }
+
+    /// Whether another pull request, listed in the node's front matter, is
+    /// merged on main and was not merged before `own`.
+    fn carried_by_another(&self, id: &str, own: &LinkedPr) -> bool {
+        let merged_at = |p: &LinkedPr| p.facts.as_ref().and_then(|f| f.merged_at);
+        self.links.node(id).is_some_and(|l| {
+            l.prs.iter().any(|other| {
+                other.url != own.url
+                    && other.linked_via == LinkedVia::FrontMatter
+                    && other.status == PrStatus::Merged
+                    && other
+                        .facts
+                        .as_ref()
+                        .is_some_and(|f| self.on_main(&f.landed))
+                    && !matches!(
+                        (merged_at(own), merged_at(other)),
+                        (Some(first), Some(second)) if second < first
+                    )
+            })
+        })
     }
 }
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::sources::{DocPrint, JobFacts, JobState, LinkSources, PrFacts, PrStatus};
+use crate::sources::{DocPrint, JobFacts, JobState, Landed, LinkSources, PrFacts, PrStatus};
 use crate::tree::Tree;
 
 /// How a link was found, strongest first.
@@ -43,6 +43,14 @@ pub struct LinkedPr {
     pub linked_via: LinkedVia,
     /// `None` when the host has nothing cached.
     pub facts: Option<PrFacts>,
+}
+
+impl LinkedPr {
+    /// Merged, and the host says the work reached the default branch.
+    pub(crate) fn merged_on_main(&self) -> bool {
+        self.status == PrStatus::Merged
+            && self.facts.as_ref().is_some_and(|f| f.landed == Landed::Yes)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

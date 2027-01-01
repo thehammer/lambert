@@ -66,6 +66,46 @@ pub enum PrStatus {
     Unknown,
 }
 
+/// Whether a pull request's work reached the repository's default branch
+/// ("main" in the text, whatever it is called). Only [`Landed::Yes`] can make
+/// a task done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Landed {
+    Yes,
+    /// Merged somewhere else; `branch` is where, when the host knows it.
+    No {
+        branch: Option<String>,
+    },
+    Unknown {
+        why: String,
+    },
+}
+
+impl Default for Landed {
+    /// A host that supplies nothing must never produce "done".
+    fn default() -> Self {
+        Landed::Unknown {
+            why: "the host did not say".to_string(),
+        }
+    }
+}
+
+impl Landed {
+    /// Why a merged pull request with this answer leaves its task not done;
+    /// `None` for [`Landed::Yes`].
+    pub fn why_not_done(&self) -> Option<String> {
+        match self {
+            Landed::Yes => None,
+            Landed::No { branch: Some(b) } => {
+                Some(format!("merged, not on main (merged into {b})"))
+            }
+            Landed::No { branch: None } => Some("merged, not on main".to_string()),
+            Landed::Unknown { why } => Some(format!("merged; not known to be on main: {why}")),
+        }
+    }
+}
+
 /// What the host has cached about one pull request.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PrFacts {
@@ -74,6 +114,8 @@ pub struct PrFacts {
     pub status: PrStatus,
     pub merged_at: Option<DateTime<Utc>>,
     pub updated_at: Option<DateTime<Utc>>,
+    /// Meaningful only for a merged pull request.
+    pub landed: Landed,
 }
 
 /// Everything Lambert asks of its host to link jobs and pull requests to nodes.

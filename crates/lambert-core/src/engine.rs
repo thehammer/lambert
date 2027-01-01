@@ -27,7 +27,7 @@ use crate::editor::YamlOut;
 use crate::events::store::{EventStore, KeepProvider};
 use crate::events::summarize::SummaryStore;
 use crate::history::{HistoryEntry, HistoryLog};
-use crate::links::{link_all, Links};
+use crate::links::{link_all, LinkedPr, Links};
 use crate::runs::RunStore;
 use crate::scan::{Repository, Snapshot, Unregistered};
 use crate::schema::{Grain, Status};
@@ -595,23 +595,28 @@ impl View {
         self.pr_urls(ids, |_| true)
     }
 
-    /// Canonical URLs of every linked pull request whose cached state is open
-    /// or unknown, sorted, each once.
+    /// Canonical URLs of every linked pull request the host should check
+    /// again, sorted, each once: cached state open or unknown, or merged and
+    /// not (yet) known to have reached main.
     pub fn open_pr_urls(&self) -> Vec<String> {
         let ids = self.tree.nodes().iter().map(|f| f.node.node_id.as_str());
-        self.pr_urls(ids, |s| matches!(s, PrStatus::Open | PrStatus::Unknown))
+        self.pr_urls(ids, |p| match p.status {
+            PrStatus::Open | PrStatus::Unknown => true,
+            PrStatus::Merged => !p.merged_on_main(),
+            PrStatus::Closed => false,
+        })
     }
 
     fn pr_urls<'a>(
         &self,
         ids: impl IntoIterator<Item = &'a str>,
-        keep: impl Fn(PrStatus) -> bool,
+        keep: impl Fn(&LinkedPr) -> bool,
     ) -> Vec<String> {
         let mut urls: Vec<String> = ids
             .into_iter()
             .filter_map(|id| self.links.node(id))
             .flat_map(|l| l.prs.iter())
-            .filter(|p| keep(p.status))
+            .filter(|p| keep(p))
             .map(|p| p.url.clone())
             .collect();
         urls.sort();
