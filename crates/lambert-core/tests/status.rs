@@ -2048,7 +2048,7 @@ fn an_abandoned_task_of_another_goal_counts_as_done_when_its_replacement_is_done
 }
 
 #[test]
-fn a_goal_that_is_not_a_sibling_named_in_a_tasks_after_blocks_nothing() {
+fn a_goal_that_is_not_a_sibling_named_in_a_tasks_after_is_still_waited_for() {
     let c = computed(
         &[
             N::goal("cx.a"),
@@ -2059,7 +2059,72 @@ fn a_goal_that_is_not_a_sibling_named_in_a_tasks_after_blocks_nothing() {
         &FakeSources::new(),
     );
 
-    assert_eq!(status_of(&c, "cx.b.b1"), Status::Ready);
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked);
+    assert_eq!(node(&c, "cx.b.b1").blocked_on, sv(&["cx.a"]));
+}
+
+#[test]
+fn a_wait_on_a_task_that_has_since_become_a_goal_still_holds() {
+    let c = computed(
+        &[
+            N::goal("cx.g"),
+            N::goal("cx.g.a"),
+            N::task("cx.g.a.one"),
+            N::goal("cx.h"),
+            N::task("cx.h.x").after(&["cx.g.a"]),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_eq!(status_of(&c, "cx.h.x"), Status::Blocked);
+    assert_eq!(node(&c, "cx.h.x").blocked_on, sv(&["cx.g.a"]));
+}
+
+#[test]
+fn a_loop_through_superseded_work_is_reported_and_nothing_in_it_is_ready() {
+    let world = World::new(&[
+        N::goal("cx.g").after(&["cx.h.old"]),
+        N::task("cx.g.t"),
+        N::goal("cx.h"),
+        N::task("cx.h.old").abandoned().superseded_by("cx.h.new"),
+        N::task("cx.h.new").after(&["cx.g.t"]),
+    ]);
+    let c = world.compute(&FakeSources::new());
+    let tree = world.tree();
+
+    assert_eq!(status_of(&c, "cx.g.t"), Status::Blocked);
+    assert_eq!(status_of(&c, "cx.h.new"), Status::Blocked);
+    assert!(!tree.problems("cx.h.new").is_empty());
+}
+
+#[test]
+fn an_awaited_goal_with_only_abandoned_tasks_holds_as_not_planned() {
+    let c = computed(
+        &[
+            N::goal("cx.a"),
+            N::task("cx.a.a1").abandoned(),
+            N::goal("cx.b").after(&["cx.a"]),
+            N::task("cx.b.b1"),
+        ],
+        &FakeSources::new(),
+    );
+
+    assert_eq!(status_of(&c, "cx.b.b1"), Status::Blocked);
+    assert_eq!(node(&c, "cx.b.b1").blocked_on, sv(&["cx.a"]));
+}
+
+#[test]
+fn the_after_of_an_abandoned_task_closes_no_loop() {
+    let world = World::new(&[
+        N::goal("cx.g"),
+        N::task("cx.g.x").abandoned().after(&["cx.u"]),
+        N::task("cx.g.done").jobs(&["job-a"]),
+        N::task("cx.u").after(&["cx.g"]),
+    ]);
+    let c = world.compute(&FakeSources::new().with_job(done_job("job-a", 9)));
+
+    assert_eq!(status_of(&c, "cx.u"), Status::Ready);
+    assert!(world.tree().problems("cx.u").is_empty());
 }
 
 // The order of the reasons

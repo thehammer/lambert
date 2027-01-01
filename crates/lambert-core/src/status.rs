@@ -391,7 +391,7 @@ impl Statuses<'_> {
         let mut out: Vec<String> = Vec::new();
         for goal in self.tree.ancestors(id) {
             for entry in self.tree.waits_for(&goal.node.node_id) {
-                let Some(live) = self.replacement(entry) else {
+                let Some(live) = self.tree.replacement(entry) else {
                     continue;
                 };
                 if !self.done(live) && !out.iter().any(|o| o == live) {
@@ -402,20 +402,6 @@ impl Statuses<'_> {
         out
     }
 
-    /// The node standing for `id`: itself, or what superseded it if abandoned.
-    fn replacement<'b>(&'b self, id: &'b str) -> Option<&'b str> {
-        let mut seen = HashSet::new();
-        let mut cur = id;
-        while seen.insert(cur) {
-            let node = &self.tree.node(cur)?.node;
-            if node.status != Status::Abandoned {
-                return Some(cur);
-            }
-            cur = node.superseded_by.as_deref()?;
-        }
-        None
-    }
-
     /// The unfinished work behind `awaited` that shares a name with `task`, or
     /// whose names are not known because it is not planned.
     fn held_by(&self, task: &Node, awaited: &[String]) -> Vec<HeldBy> {
@@ -423,7 +409,7 @@ impl Statuses<'_> {
         let mut seen: HashSet<&str> = HashSet::from([task.node_id.as_str()]);
         let mut queue: VecDeque<&str> = awaited.iter().map(String::as_str).collect();
         while let Some(next) = queue.pop_front() {
-            let Some(id) = self.replacement(next) else {
+            let Some(id) = self.tree.replacement(next) else {
                 continue;
             };
             if !seen.insert(id) || self.done(id) {
@@ -434,7 +420,17 @@ impl Statuses<'_> {
             };
             queue.extend(self.tree.needs(id));
             let (names, why) = match file.node.grain {
-                Grain::Goal if self.tree.is_framed(id) => continue,
+                // A goal with live children is judged by them; with none, its
+                // work is still to be planned.
+                Grain::Goal
+                    if self
+                        .tree
+                        .children(id)
+                        .iter()
+                        .any(|kid| kid.node.status != Status::Abandoned) =>
+                {
+                    continue
+                }
                 Grain::Task if file.node.approach.is_some() => {
                     let names = shared_names(task, &file.node);
                     if names.is_empty() {
