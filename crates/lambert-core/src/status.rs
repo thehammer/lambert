@@ -126,9 +126,10 @@ pub struct NodeComputed {
     /// Why merged work does not count as done: never [`Landed::Yes`]. A goal
     /// not done takes it from the tasks beneath it, preferring a `No`.
     pub not_done_because: Option<Landed>,
-    /// The node would be done if every unknown [`Landed`] answer were yes, so
-    /// [`sync_plan`] does not move it away from `done`.
-    pub only_unknown: bool,
+    /// The status the node would have if every unknown [`Landed`] answer were
+    /// yes, when that differs from `status`: [`sync_plan`] does not move the
+    /// node away from it.
+    pub if_landed: Option<Status>,
 }
 
 /// Every node's computed values, by node id.
@@ -184,19 +185,12 @@ pub struct SyncPlan {
 /// - **A goal without children** keeps its file status; jobs linked to it are
 ///   activity only.
 pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>) -> Computed {
-    let mut statuses = Statuses {
-        tree,
-        links,
-        memo: HashMap::new(),
-        waits: HashMap::new(),
-        unlanded: HashMap::new(),
-        only_unknown: HashSet::new(),
-        visiting: HashSet::new(),
-    };
     let ids = unique_ids(tree);
-    for id in &ids {
-        statuses.status(id);
-    }
+    let mut statuses = Statuses::of(tree, links, &ids, false);
+    // A second pass reads every unknown answer as yes. Whatever differs does
+    // so only because of an unknown.
+    let if_landed =
+        (!statuses.unlanded.is_empty()).then(|| Statuses::of(tree, links, &ids, true).memo);
 
     let nodes = ids
         .iter()
@@ -207,7 +201,10 @@ pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>)
                 computed.ahead_of = waits.ahead_of;
             }
             computed.not_done_because = not_done_because(tree, &statuses, id);
-            computed.only_unknown = statuses.only_unknown.contains(*id);
+            computed.if_landed = if_landed
+                .as_ref()
+                .map(|memo| memo[*id].0)
+                .filter(|s| *s != computed.status);
             (id.to_string(), computed)
         })
         .collect();
@@ -246,7 +243,7 @@ fn node_computed(
         activity: activity(tree, links, runs, id),
         ready_tasks: tasks_with(Status::Ready),
         not_done_because: None,
-        only_unknown: false,
+        if_landed: None,
     }
 }
 
@@ -281,11 +278,12 @@ fn not_done_because(tree: &Tree, statuses: &Statuses, id: &str) -> Option<Landed
 /// - **Computed unchanged** and the file differs: a declaration or a hand edit.
 ///   No write; drift.
 ///
-/// One exception: a node that is not done only because of an unknown
-/// ([`NodeComputed::only_unknown`]), and whose file or remembered status is
-/// `done`, is not written. Its remembered status is kept, so the next certain
-/// answer is compared with it. It is in drift only if the file was edited away
-/// from a remembered `done`.
+/// One exception: a node whose status differs only because of an unknown
+/// ([`NodeComputed::if_landed`]), and whose file or remembered status is the
+/// one it would otherwise have (`done`, say, or `ready` for a task waiting on
+/// that work), is not written. Its remembered status is kept, so the next
+/// certain answer is compared with it. It is in drift only if the file was
+/// edited away from that remembered status.
 ///
 /// `new_last` holds the computed status of every considered node; ids of `last`
 /// that are no longer considered are dropped. The caller persists a node's
@@ -302,10 +300,13 @@ pub fn sync_plan(tree: &Tree, computed: &Computed, last: &HashMap<String, Status
             continue;
         };
         let prev = last.get(id).copied();
-        if c.only_unknown && (node.status == Status::Done || prev == Some(Status::Done)) {
+        if let Some(known) = c
+            .if_landed
+            .filter(|k| node.status == *k || prev == Some(*k))
+        {
             if let Some(prev) = prev {
                 plan.new_last.insert(id.to_string(), prev);
-                if prev == Status::Done && node.status != Status::Done && node.status != c.status {
+                if prev == known && node.status != known && node.status != c.status {
                     plan.drift.insert(id.to_string());
                 }
             }
@@ -355,13 +356,30 @@ struct Statuses<'a> {
     waits: HashMap<String, Waits>,
     /// Tasks whose merged work does not count, with the answer why.
     unlanded: HashMap<String, Landed>,
-    /// See [`NodeComputed::only_unknown`].
-    only_unknown: HashSet<String>,
+    /// Read every unknown [`Landed`] answer as yes.
+    assume_landed: bool,
     /// Ids being computed, to cut loops of parents.
     visiting: HashSet<String>,
 }
 
-impl Statuses<'_> {
+impl<'a> Statuses<'a> {
+    /// The status of every node in `ids`.
+    fn of(tree: &'a Tree, links: &'a Links, ids: &[&str], assume_landed: bool) -> Self {
+        let mut statuses = Statuses {
+            tree,
+            links,
+            memo: HashMap::new(),
+            waits: HashMap::new(),
+            unlanded: HashMap::new(),
+            assume_landed,
+            visiting: HashSet::new(),
+        };
+        for id in ids {
+            statuses.status(id);
+        }
+        statuses
+    }
+
     fn status(&mut self, id: &str) -> Status {
         if let Some((s, _)) = self.memo.get(id) {
             return *s;
@@ -393,9 +411,6 @@ impl Statuses<'_> {
         if let Some(job) = self.deciding_job(id) {
             let result = self.job_status(id, job);
             if let Some(landed) = self.unlanded(id, job) {
-                if matches!(landed, Landed::Unknown { .. }) {
-                    self.only_unknown.insert(id.to_string());
-                }
                 self.unlanded.insert(id.to_string(), landed);
             }
             if result.0 == Status::InProgress {
@@ -521,22 +536,7 @@ impl Statuses<'_> {
             }
         }
         let statuses: Vec<Status> = kids.iter().map(|k| self.status(k)).collect();
-        let status = roll_up(&statuses);
-        let if_known: Vec<Status> = kids
-            .iter()
-            .zip(&statuses)
-            .map(|(kid, s)| {
-                if self.only_unknown.contains(kid) {
-                    Status::Done
-                } else {
-                    *s
-                }
-            })
-            .collect();
-        if status != Status::Done && roll_up(&if_known) == Status::Done {
-            self.only_unknown.insert(node.node_id.clone());
-        }
-        status
+        roll_up(&statuses)
     }
 
     /// Done, or abandoned in favour of a node that is done.
@@ -644,10 +644,18 @@ impl Statuses<'_> {
             .facts
             .as_ref()
             .map_or_else(Landed::default, |f| f.landed.clone());
-        if landed == Landed::Yes || self.carried_by_another(id, own) {
+        if self.on_main(&landed) || self.carried_by_another(id, own) {
             return None;
         }
         Some(landed)
+    }
+
+    fn on_main(&self, landed: &Landed) -> bool {
+        match landed {
+            Landed::Yes => true,
+            Landed::No { .. } => false,
+            Landed::Unknown { .. } => self.assume_landed,
+        }
     }
 
     /// Whether another pull request, listed in the node's front matter, is
@@ -658,7 +666,11 @@ impl Statuses<'_> {
             l.prs.iter().any(|other| {
                 other.url != own.url
                     && other.linked_via == LinkedVia::FrontMatter
-                    && other.merged_on_main()
+                    && other.status == PrStatus::Merged
+                    && other
+                        .facts
+                        .as_ref()
+                        .is_some_and(|f| self.on_main(&f.landed))
                     && !matches!(
                         (merged_at(own), merged_at(other)),
                         (Some(first), Some(second)) if second < first

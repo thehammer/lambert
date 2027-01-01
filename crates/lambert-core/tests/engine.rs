@@ -1585,3 +1585,53 @@ fn open_pr_urls_also_hold_merged_prs_not_known_to_be_on_main() {
         vec![pr_url("owner/work", 4), pr_url("owner/work", 5)]
     );
 }
+
+#[test]
+fn a_task_waiting_on_a_done_task_is_not_rewritten_while_that_merge_is_unknown() {
+    let rig = Rig::board();
+    untangle(&rig);
+    replace_in(
+        &rig.child("demo.docs"),
+        "status: ready",
+        "status: ready\nafter: [demo.client]",
+    );
+    let sources =
+        |landed: Landed| merged_board(move |id| (id == "demo.client").then(|| landed.clone()));
+    rig.view(&FakeSources::new());
+    rig.view(&sources(Landed::Yes));
+    assert_eq!(file_status(&rig.child("demo.docs")), "ready");
+    let files = dir_bytes(rig.root.path());
+
+    for landed in [unsure(), Landed::Yes] {
+        let view = rig.view(&sources(landed));
+
+        assert_eq!(dir_bytes(rig.root.path()), files);
+        assert!(!reasons(&view, "demo.docs").contains(&Reason::StatusDrift));
+    }
+}
+
+#[test]
+fn a_task_completed_by_a_hand_linked_pr_is_not_rewritten_while_that_pr_is_unknown() {
+    let rig = Rig::board();
+    untangle(&rig);
+    replace_in(
+        &rig.child("demo.docs"),
+        "status: ready",
+        "status: ready\nprs: [owner/work#99]",
+    );
+    let sources = |follow_up: Landed| {
+        let url = pr_url("owner/work", 99);
+        merged_board(|id| (id == "demo.docs").then(off_main))
+            .with_pr(pr_facts(&url, PrStatus::Merged).landed(follow_up))
+    };
+    rig.view(&FakeSources::new());
+    rig.view(&sources(Landed::Yes));
+    assert_eq!(file_status(&rig.child("demo.docs")), "done");
+    let files = dir_bytes(rig.root.path());
+
+    for follow_up in [unsure(), Landed::Yes] {
+        rig.view(&sources(follow_up));
+
+        assert_eq!(dir_bytes(rig.root.path()), files);
+    }
+}
