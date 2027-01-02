@@ -17,8 +17,8 @@ use crate::editor::YamlOut;
 use crate::engine::{set_updated_today, Engine, View};
 use crate::history::HistoryEntry;
 use crate::joins::{
-    extra_tasks, is_about_order, lowest_goal, same_thing_key, sides_now, BusyFile, Join, JoinKind,
-    JoinState,
+    are_one_language, extra_tasks, is_about_order, lowest_goal, same_thing_key, sides_now,
+    BusyFile, Join, JoinKind, JoinState,
 };
 use crate::schema::{Grain, JoinAnswer, JoinAnswerKind, Node, Status};
 use crate::sources::LinkSources;
@@ -169,7 +169,7 @@ fn join_json(view: &View, goal_id: &str, join: &Join) -> Value {
         "uses": join.uses,
         "proof": answer.and_then(|a| a.proof.as_deref()),
         "state": join.state,
-        "finished": is_finished(view, join),
+        "finished": join.is_finished(view.tree(), |id| is_done(view, id)),
         "line": join.line,
         "statements": join.statements,
     });
@@ -197,15 +197,9 @@ fn insert_answer(
     }
 }
 
-/// Whether every task on the join is done.
-fn is_finished(view: &View, join: &Join) -> bool {
-    let tasks: Vec<Option<Status>> = join
-        .sides
-        .iter()
-        .filter(|id| is_task(view.tree(), id))
-        .map(|id| view.computed().node(id).map(|c| c.status))
-        .collect();
-    !tasks.is_empty() && tasks.iter().all(|s| *s == Some(Status::Done))
+fn is_done(view: &View, id: &str) -> bool {
+    let computed = view.computed().node(id);
+    computed.is_some_and(|c| c.status == Status::Done)
 }
 
 fn is_task(tree: &Tree, id: &str) -> bool {
@@ -587,6 +581,12 @@ fn same_thing(tree: &Tree, goal_id: &str, request: &Request) -> Result<Subject, 
         .iter()
         .map(|id| task_of_plan(tree, goal_id, "tasks", id))
         .collect::<Result<_, _>>()?;
+    if are_one_language(&tasks, &request.names) {
+        return Err(invalid(
+            "`tasks`: all of them are in one language; `same_thing` is for one thing in two",
+        )
+        .with("key", "tasks"));
+    }
     Ok(Subject {
         key: same_thing_key(&tasks, &request.names),
         names: request.names.iter().cloned().collect(),
@@ -615,11 +615,15 @@ fn task_of_plan<'a>(
     if node.status == Status::Abandoned {
         return refuse("is abandoned");
     }
+    if node.superseded_by.is_some() {
+        return refuse("is superseded");
+    }
     Ok(node)
 }
 
 /// What puts every other task of `join` after `first`: nothing for a task that
-/// has started or waits for it already.
+/// has started or waits for it already. One that is done is not in the way, even
+/// if `first` waited for it.
 fn steps_after(view: &View, join: &Join, first: &str) -> Result<Vec<(String, String)>, ToolError> {
     let tree = view.tree();
     if !join.sides.iter().any(|s| s == first) || !is_task(tree, first) {
@@ -631,7 +635,7 @@ fn steps_after(view: &View, join: &Join, first: &str) -> Result<Vec<(String, Str
     for other in join
         .sides
         .iter()
-        .filter(|s| *s != first && is_task(tree, s))
+        .filter(|s| *s != first && is_task(tree, s) && !is_done(view, s))
     {
         if tree.leads_to(first, &HashSet::from([other.as_str()])) {
             return Err(ToolError::new(

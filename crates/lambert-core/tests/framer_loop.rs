@@ -3079,3 +3079,73 @@ async fn a_kept_child_that_is_still_framing_is_framed_and_written_once() {
     );
     assert_eq!(view.tree().all_problems(), Vec::new());
 }
+
+// ---------------------------------------------------------------------------
+// Joins: a hold is shown, never stored
+// ---------------------------------------------------------------------------
+
+/// A second goal, `demo.panel`, whose task makes `PanelState`.
+fn panel_state_elsewhere(root: &Path) {
+    let folder = root.join(".claude/lambert/nodes/demo");
+    fs::write(
+        folder.join("demo.panel.md"),
+        "---\nnode_id: demo.panel\ntitle: Panel\ngrain: goal\nstatus: ready\n\
+         parent_id: demo\ncreated: 2026-12-03\nupdated: 2026-12-05\n---\n# Panel\n",
+    )
+    .unwrap();
+    fs::write(
+        folder.join("demo.panel.state.md"),
+        "---\nnode_id: demo.panel.state\ntitle: State\ngrain: task\nstatus: ready\n\
+         parent_id: demo.panel\napproach:\n  summary: Keep the state.\n  \
+         commits_to: [one pass]\n  touches: [src/panel_state.rs]\n  interfaces:\n    \
+         creates: [PanelState]\n    changes: []\n    uses: []\n  constraints_read: [demo]\n  \
+         committed_at: 2026-12-05\ndone_when: The state is kept.\ncreated: 2026-12-03\n\
+         updated: 2026-12-05\n---\n# State\n",
+    )
+    .unwrap();
+}
+
+fn making(mut child: ChildDraft, name: &str) -> ChildDraft {
+    let approach = child.approach.as_mut().expect("a task child");
+    approach.interfaces.creates = vec![name.into()];
+    child
+}
+
+#[tokio::test]
+async fn tasks_framed_onto_an_open_join_are_stored_ready_and_shown_blocked() {
+    let rig = rig_with(panel_state_elsewhere);
+    // The two new makers are too far apart to be a conflict between siblings.
+    let stepper = script(
+        ScriptedStepper::new()
+            .on_frame_node(
+                "demo.server",
+                ok(decompose(vec![
+                    making(task_child("cache"), "PanelState"),
+                    goal_child("web"),
+                ])),
+            )
+            .on_frame_node("demo.server.web", ok(decompose(vec![goal_child("deep")])))
+            .on_frame_node(
+                "demo.server.web.deep",
+                ok(decompose(vec![making(task_child("page"), "PanelState")])),
+            ),
+    );
+    let mut c = cx_for(&rig, &stepper, "demo.server");
+    c.apply_immediately = true;
+
+    let result = run_frame(c).await;
+
+    assert_state(&result, FrameRunState::Applied);
+    let view = rig.view();
+    for id in [
+        "demo.server.cache",
+        "demo.server.web.deep.page",
+        "demo.panel.state",
+    ] {
+        let shown = view.computed().node(id).expect("the node is computed");
+        assert_eq!(shown.status, Status::Blocked, "{id}");
+        assert!(!shown.open_joins.is_empty(), "{id}");
+        let file = fs::read_to_string(rig.node_file(id)).unwrap();
+        assert!(file.contains("\nstatus: ready\n"), "{id}: {file}");
+    }
+}

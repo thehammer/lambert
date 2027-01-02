@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::time::{Duration, Instant};
 
-use lambert_core::joins::{find, Join, JoinKind, JoinState};
-use lambert_core::scan::Repository;
+use lambert_core::joins::{busy_files, find, Join, JoinKind, JoinState, Work};
+use lambert_core::scan::{Repository, Snapshot};
+use lambert_core::schema::Priority;
 use lambert_core::tree::Tree;
 use serde_json::json;
 
@@ -146,9 +147,13 @@ impl N {
     }
 }
 
-/// The index of a repository holding the root goal `demo` and `nodes`. A node
-/// in `nodes` with the id `demo` replaces the plain root.
 fn tree(nodes: &[N]) -> Tree {
+    Tree::build(&scanned(nodes))
+}
+
+/// The scan of a repository holding the root goal `demo` and `nodes`. A node in
+/// `nodes` with the id `demo` replaces the plain root.
+fn scanned(nodes: &[N]) -> Snapshot {
     let dir = tempfile::tempdir().unwrap();
     let prds = dir.path().join("docs/prds");
     let children = dir.path().join(".claude/lambert/nodes/demo");
@@ -161,7 +166,7 @@ fn tree(nodes: &[N]) -> Tree {
     }
     let snap = Repository::new(dir.path().to_path_buf()).scan();
     assert!(snap.unregistered.is_empty(), "{:?}", snap.unregistered);
-    Tree::build(&snap)
+    snap
 }
 
 fn joins(nodes: &[N]) -> Vec<Join> {
@@ -396,7 +401,7 @@ fn two_goals_that_each_name_the_other_for_a_hook_are_one_open_join_saying_so() {
     assert_eq!(join.statements.len(), 2);
 
     // A third statement, in the root plan, is the same join.
-    nodes.push(N::goal("demo").says(&["panel wires `onNeedsAccess` into the menu"]));
+    nodes.push(N::goal("demo").says(&["`panel` wires `onNeedsAccess` into the menu"]));
     let join = only(&nodes);
     assert_eq!(join.statements.len(), 3);
 }
@@ -423,7 +428,7 @@ fn a_statement_naming_another_node_is_a_join_whose_line_names_that_node() {
 fn a_tasks_own_statement_counts_and_the_task_is_a_side() {
     let join = only(&[
         N::goal("demo.panel"),
-        N::task("demo.panel.view").says(&["shell supplies `onNeedsAccess`"]),
+        N::task("demo.panel.view").says(&["`shell` supplies `onNeedsAccess`"]),
         N::goal("demo.shell"),
         menu(),
     ]);
@@ -434,15 +439,15 @@ fn a_tasks_own_statement_counts_and_the_task_is_a_side() {
 #[test]
 fn every_connecting_verb_in_any_tense_and_voice_makes_a_join() {
     for line in [
-        "shell supplies `onNeedsAccess`",
-        "shell will provide `onNeedsAccess`",
-        "shell connected `onNeedsAccess`",
-        "shell wires `onNeedsAccess`",
-        "shell sets `onNeedsAccess`",
-        "shell fills in `onNeedsAccess`",
-        "shell hooks up `onNeedsAccess`",
+        "`shell` supplies `onNeedsAccess`",
+        "`shell` will provide `onNeedsAccess`",
+        "`shell` connected `onNeedsAccess`",
+        "`shell` wires `onNeedsAccess`",
+        "`shell` sets `onNeedsAccess`",
+        "`shell` fills in `onNeedsAccess`",
+        "`shell` hooks up `onNeedsAccess`",
         "The hook `onNeedsAccess` is supplied by demo.shell",
-        "This goal waits on the hook `onNeedsAccess`, which goal shell supplies",
+        "This goal waits on the hook `onNeedsAccess`, which goal `shell` supplies",
     ] {
         let found = joins(&asked(line, &[menu()]));
         assert_eq!(keys(&found), ["link:any:onNeedsAccess"], "{line}");
@@ -452,10 +457,10 @@ fn every_connecting_verb_in_any_tense_and_voice_makes_a_join() {
 #[test]
 fn a_code_name_is_one_with_a_dot_colons_parentheses_an_inner_capital_or_a_declaration() {
     for name in ["Panel.banner", "Panel::banner", "banner()", "showBanner"] {
-        let line = format!("shell supplies `{name}`");
+        let line = format!("`shell` supplies `{name}`");
         assert_eq!(joins(&asked(&line, &[menu()])).len(), 1, "{line}");
     }
-    let mut nodes = asked("shell supplies `banner`", &[menu()]);
+    let mut nodes = asked("`shell` supplies `banner`", &[menu()]);
     nodes.push(N::task("demo.panel.skin").uses(&["banner"]).body("Skin."));
     assert_eq!(joins(&nodes).len(), 1, "a declared plain name");
 }
@@ -483,7 +488,7 @@ fn a_statement_that_names_only_its_own_node_is_not_a_join() {
 
 #[test]
 fn a_last_id_part_two_nodes_share_names_neither() {
-    let mut nodes = asked("shell supplies `onNeedsAccess`", &[menu()]);
+    let mut nodes = asked("`shell` supplies `onNeedsAccess`", &[menu()]);
     nodes.extend([N::goal("demo.other"), N::goal("demo.other.shell")]);
 
     quiet(&nodes);
@@ -494,33 +499,69 @@ fn a_last_id_part_two_nodes_share_names_neither() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_link_is_not_reported_when_a_task_in_the_named_goal_mentions_the_name() {
+fn a_task_makes_a_link_by_creating_or_changing_the_name_or_committing_to_it_or_being_done_by_it() {
     let places = [
-        ("interfaces", menu().uses(&["onNeedsAccess"])),
+        ("creates", menu().creates(&["onNeedsAccess"])),
+        ("changes", menu().changes(&["onNeedsAccess"])),
         ("commits_to", menu().says(&["calls `onNeedsAccess`"])),
         ("done_when", menu().done_when("`onNeedsAccess` fires.")),
-        ("body", menu().body("Call `onNeedsAccess` on launch.")),
     ];
     for (place, task) in places {
         let found = joins(&asked(SUPPLIES, &[task]));
-        assert!(found.is_empty(), "mentioned in {place}: {:?}", keys(&found));
+        assert!(found.is_empty(), "made in {place}: {:?}", keys(&found));
     }
 }
 
 #[test]
-fn a_link_between_two_names_is_made_only_by_one_task_that_mentions_both_ends() {
+fn a_task_that_only_uses_the_name_or_mentions_it_in_its_body_does_not_make_the_link() {
+    let places = [
+        ("uses", menu().uses(&["onNeedsAccess"])),
+        ("body", menu().body("Call `onNeedsAccess` on launch.")),
+    ];
+    for (place, task) in places {
+        let found = joins(&asked(SUPPLIES, &[task]));
+        assert_eq!(keys(&found), ["link:any:onNeedsAccess"], "only in {place}");
+        assert!(matches!(found[0].state, JoinState::Open), "{place}");
+    }
+
+    let line = "demo.shell connects `showBanner` to `onNeedsAccess`";
+    let both = menu().uses(&["showBanner", "onNeedsAccess"]);
+    assert_eq!(
+        keys(&joins(&asked(line, &[both]))),
+        ["link:any:onNeedsAccess,showBanner"]
+    );
+}
+
+#[test]
+fn a_done_when_line_that_hands_the_name_to_someone_else_does_not_make_the_link() {
+    let task = menu().done_when("demo.panel supplies `onNeedsAccess`.");
+
+    assert!(matches!(
+        only(&asked(SUPPLIES, &[task])).state,
+        JoinState::Open
+    ));
+}
+
+#[test]
+fn a_link_between_two_names_is_made_only_by_one_task_that_makes_both_ends() {
     let line = "demo.shell connects `showBanner` to `onNeedsAccess`";
 
     quiet(&asked(
         line,
-        &[menu().uses(&["showBanner", "onNeedsAccess"])],
+        &[menu().changes(&["showBanner", "onNeedsAccess"])],
+    ));
+    quiet(&asked(
+        line,
+        &[menu()
+            .creates(&["showBanner"])
+            .says(&["Calls `onNeedsAccess`"])],
     ));
 
     let join = only(&asked(
         line,
         &[
-            menu().uses(&["showBanner"]),
-            N::task("demo.shell.dock").uses(&["onNeedsAccess"]),
+            menu().creates(&["showBanner"]),
+            N::task("demo.shell.dock").creates(&["onNeedsAccess"]),
         ],
     ));
     assert_eq!(join.key, "link:any:onNeedsAccess,showBanner");
@@ -539,15 +580,15 @@ fn a_name_written_with_its_owner_and_without_is_one_name_in_a_link() {
     nodes[2] = N::goal("demo.shell").says(&[other]);
     assert_eq!(only(&nodes).statements.len(), 2);
 
-    quiet(&asked(named, &[menu().uses(&["onNeedsAccess"])]));
+    quiet(&asked(named, &[menu().creates(&["onNeedsAccess"])]));
 }
 
 /// The fault that prompted this: each plan says the other goal does it.
 fn each_names_the_other(panel: &[N], shell: &[N]) -> Vec<N> {
     let mut nodes = vec![
         N::goal("demo.panel")
-            .says(&["Rows call the hook `Panel.onTap`, which goal shell supplies"]),
-        N::goal("demo.shell").says(&["goal panel connects `onTap` to `showMenu`"]),
+            .says(&["Rows call the hook `Panel.onTap`, which goal `shell` supplies"]),
+        N::goal("demo.shell").says(&["goal `panel` connects `onTap` to `showMenu`"]),
     ];
     nodes.extend_from_slice(panel);
     nodes.extend_from_slice(shell);
@@ -555,27 +596,51 @@ fn each_names_the_other(panel: &[N], shell: &[N]) -> Vec<N> {
 }
 
 #[test]
-fn when_each_side_names_the_other_one_task_that_mentions_both_ends_makes_the_link() {
+fn when_each_side_names_the_other_each_statement_must_be_made_by_the_node_it_names() {
     let rows = || N::task("demo.panel.rows").creates(&["Panel.onTap"]);
     let menu = || N::task("demo.shell.menu").creates(&["showMenu"]);
+    let wires = || rows().done_when("A tap on a row reaches showMenu through onTap.");
+    let supplies = || menu().creates(&["showMenu", "onTap"]);
 
     let join = only(&each_names_the_other(&[rows()], &[menu()]));
     assert!(matches!(join.state, JoinState::Open));
     assert_eq!(join.key, "link:any:onTap,showMenu");
 
-    let wires = rows().done_when("A tap on a row reaches showMenu through onTap.");
-    quiet(&each_names_the_other(&[wires], &[menu()]));
+    // The panel's statement names the shell, so the panel's own task cannot
+    // meet it.
+    let join = only(&each_names_the_other(&[wires()], &[menu()]));
+    assert!(
+        join.line.contains("no task of demo.shell connects"),
+        "{}",
+        join.line
+    );
+    let join = only(&each_names_the_other(&[rows()], &[supplies()]));
+    assert!(
+        join.line.contains("no task of demo.panel connects"),
+        "{}",
+        join.line
+    );
+
+    quiet(&each_names_the_other(&[wires()], &[supplies()]));
 }
 
 #[test]
 fn a_task_that_only_repeats_that_someone_else_supplies_it_does_not_make_the_link() {
-    let repeats = N::task("demo.panel.rows")
-        .uses(&["onTap", "showMenu"])
-        .says(&["shell connects `onTap` to `showMenu`"]);
+    // The menu meets what is asked of the shell; only the panel's part is left.
+    let menu = || N::task("demo.shell.menu").creates(&["showMenu", "onTap"]);
+    let rows = |line: &str| N::task("demo.panel.rows").says(&[line]);
 
+    let repeats = rows("`shell` connects `onTap` to `showMenu`");
     let join = only(&each_names_the_other(&[repeats], &[menu()]));
-
     assert!(matches!(join.state, JoinState::Open));
+    assert!(
+        join.line.contains("no task of demo.panel connects"),
+        "{}",
+        join.line
+    );
+
+    let own = rows("Connects `onTap` to `showMenu`");
+    quiet(&each_names_the_other(&[own], &[menu()]));
 }
 
 #[test]
@@ -597,7 +662,7 @@ fn a_link_is_not_known_yet_while_one_of_the_named_goals_has_no_tasks() {
 
 #[test]
 fn a_plain_word_in_a_sentence_does_not_put_a_task_on_a_link() {
-    let mut nodes = asked("shell supplies `banner`", &[menu().body("Nothing.")]);
+    let mut nodes = asked("`shell` supplies `banner`", &[menu().body("Nothing.")]);
     nodes.push(N::task("demo.panel.skin").uses(&["banner"]));
     nodes.push(N::task("demo.panel.copy").body("Write the text of the banner."));
 
@@ -616,16 +681,168 @@ fn a_link_to_a_goal_with_no_tasks_yet_is_not_known_yet() {
 }
 
 // ---------------------------------------------------------------------------
+// Each statement is met by the node it names
+// ---------------------------------------------------------------------------
+
+const CONNECTS: &str = "demo.panel connects the hook `onNeedsAccess`";
+
+/// Each goal says the other one does its part of one hook.
+fn mutual(view: N, menu: N) -> Vec<N> {
+    vec![
+        N::goal("demo.panel").says(&[SUPPLIES]),
+        view,
+        N::goal("demo.shell").says(&[CONNECTS]),
+        menu,
+    ]
+}
+
+fn view() -> N {
+    N::task("demo.panel.view")
+}
+
+#[test]
+fn a_task_that_only_uses_the_hook_does_not_close_two_goals_that_name_each_other() {
+    let join = only(&mutual(view().uses(&["onNeedsAccess"]), menu()));
+
+    assert!(matches!(join.state, JoinState::Open));
+    assert!(
+        join.line.contains("each side names the other"),
+        "{}",
+        join.line
+    );
+    assert_eq!(join.statements.len(), 2);
+}
+
+#[test]
+fn a_task_of_one_named_goal_meets_only_the_statements_that_name_that_goal() {
+    let connects = || view().says(&["Connects `onNeedsAccess`"]);
+
+    let join = only(&mutual(connects(), menu()));
+    assert!(matches!(join.state, JoinState::Open));
+    assert!(
+        join.line.contains("no task of demo.shell connects"),
+        "{}",
+        join.line
+    );
+    assert!(
+        !join.line.contains("each side names the other"),
+        "{}",
+        join.line
+    );
+
+    let supplies = menu().creates(&["onNeedsAccess"]);
+    let join = only(&mutual(view(), supplies.clone()));
+    assert!(
+        join.line.contains("no task of demo.panel connects"),
+        "{}",
+        join.line
+    );
+
+    quiet(&mutual(connects(), supplies));
+}
+
+#[test]
+fn only_statement_writers_and_tasks_that_declare_or_commit_to_the_name_are_sides_of_a_link() {
+    let mut nodes = asked(SUPPLIES, &[menu()]);
+    nodes.extend([
+        N::task("demo.panel.skin").uses(&["onNeedsAccess"]),
+        N::task("demo.panel.log").says(&["Logs `onNeedsAccess`"]),
+        N::task("demo.panel.copy").body("Leave `onNeedsAccess` alone."),
+        N::task("demo.panel.notes").done_when("`onNeedsAccess` is unchanged."),
+    ]);
+
+    assert_eq!(
+        only(&nodes).sides,
+        strings(&["demo.panel", "demo.panel.log", "demo.panel.skin"])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// When a word is a node, and a line a statement
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_node_called_by_one_plain_word_is_named_in_a_plan_only_in_backticks() {
+    for line in [
+        "shell supplies `onNeedsAccess`",
+        "goal shell supplies `onNeedsAccess`",
+    ] {
+        quiet(&asked(line, &[menu()]));
+    }
+    for line in ["goal `shell` supplies `onNeedsAccess`", SUPPLIES] {
+        only(&asked(line, &[menu()]));
+    }
+}
+
+#[test]
+fn a_sentence_that_only_happens_to_hold_a_node_word_and_a_verb_word_is_no_join() {
+    for line in [
+        "The api sets a header and reads `User.name`",
+        "The `api` sets a header and reads `User.name`",
+        "Adds a server setting `maxRetries`",
+        "Adds a `server` setting `maxRetries`",
+        "Uses the wire format from `codec.rs`",
+        "Uses the `codec` wire format from `codec.rs`",
+        "The `codec` wire format `Codec.encode`",
+        "The api supplies one small list of all the rows `onTap`",
+        "The `api` supplies one small list of all the rows `onTap`",
+    ] {
+        let mut nodes = asked(line, &[menu()]);
+        nodes.extend([
+            N::goal("demo.api"),
+            N::goal("demo.server"),
+            N::goal("demo.codec"),
+        ]);
+        let found = joins(&nodes);
+        assert!(found.is_empty(), "{line}: {:?}", keys(&found));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Busy files
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_busy_files_order_breaks_ties_by_work_under_way_then_by_priority_then_by_id() {
+    let id = |n: usize| format!("demo.g{n}.t");
+    let mut nodes = Vec::new();
+    for n in 1..=6 {
+        nodes.push(N::goal(&format!("demo.g{n}")));
+        nodes.push(N::task(&id(n)).touches(&["src/hub.rs"]));
+    }
+    // A node file may not give a task a priority, so it is given here.
+    let mut snap = scanned(&nodes);
+    for (n, priority) in [(3, Priority::Low), (5, Priority::High), (6, Priority::High)] {
+        let file = snap.files.iter_mut().find(|f| f.node.node_id == id(n));
+        file.unwrap().node.priority = Some(priority);
+    }
+
+    let found = busy_files(&Tree::build(&snap), |task| {
+        if task == id(4) {
+            Work::Started
+        } else {
+            Work::Waiting
+        }
+    });
+
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].tasks, [4, 5, 6, 3, 1, 2].map(id));
+}
+
+// ---------------------------------------------------------------------------
 // Determinism and speed
 // ---------------------------------------------------------------------------
 
 #[test]
 fn a_join_key_does_not_depend_on_which_node_or_word_comes_first() {
     let forwards = asked(
-        "shell connects `showBanner` to `Panel.onNeedsAccess()`",
+        "`shell` connects `showBanner` to `Panel.onNeedsAccess()`",
         &[menu()],
     );
-    let backwards = asked("shell connects `onNeedsAccess` to `showBanner`", &[menu()]);
+    let backwards = asked(
+        "`shell` connects `onNeedsAccess` to `showBanner`",
+        &[menu()],
+    );
     assert_eq!(only(&forwards).key, "link:any:onNeedsAccess,showBanner");
     assert_eq!(only(&backwards).key, "link:any:onNeedsAccess,showBanner");
 

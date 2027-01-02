@@ -7,18 +7,23 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeZone, Utc};
 use common::{job, FakeSources, JobFactsExt};
 use lambert_core::clock::FixedClock;
 use lambert_core::config::{JobPlanSettings, LambertSettings};
 use lambert_core::engine::{Engine, EngineConfig};
+use lambert_core::links::link_all;
 use lambert_core::ops::{call, OpContext, ToolError};
+use lambert_core::scan::Repository;
 use lambert_core::sources::JobState;
+use lambert_core::status::compute;
+use lambert_core::tree::Tree;
 use lambert_core::validate::{parse, split, Split};
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -39,6 +44,7 @@ struct N {
     commits: Vec<String>,
     touches: Vec<String>,
     creates: Vec<String>,
+    changes: Vec<String>,
     uses: Vec<String>,
     jobs: Vec<String>,
     /// Further front matter lines, each ending in a newline.
@@ -62,6 +68,7 @@ impl N {
             commits: Vec::new(),
             touches: Vec::new(),
             creates: Vec::new(),
+            changes: Vec::new(),
             uses: Vec::new(),
             jobs: Vec::new(),
             extra: String::new(),
@@ -96,6 +103,11 @@ impl N {
         self
     }
 
+    fn changes(mut self, names: &[&str]) -> N {
+        self.changes = strings(names);
+        self
+    }
+
     fn uses(mut self, names: &[&str]) -> N {
         self.uses = strings(names);
         self
@@ -119,16 +131,18 @@ impl N {
         if !self.goal
             || !self.commits.is_empty()
             || !self.creates.is_empty()
+            || !self.changes.is_empty()
             || !self.touches.is_empty()
         {
             t.push_str(&format!(
                 "approach:\n  summary: {}\n  commits_to: {}\n  touches: {}\n  interfaces:\n    \
-                 creates: {}\n    changes: []\n    uses: {}\n  constraints_read: []\n  \
+                 creates: {}\n    changes: {}\n    uses: {}\n  constraints_read: []\n  \
                  committed_at: {}\n",
                 self.summary,
                 json!(self.commits),
                 json!(self.touches),
                 json!(self.creates),
+                json!(self.changes),
                 json!(self.uses),
                 self.committed_at,
             ));
@@ -188,12 +202,18 @@ fn twice() -> Vec<N> {
     ]
 }
 
+/// The asking side of [`linked`]. It creates something, so the plan is one
+/// that says what it creates, and its open joins hold.
+fn view() -> N {
+    N::task("demo.panel.view").creates(&["PanelView"])
+}
+
 /// `demo.panel` says `demo.shell` supplies a hook; no task there does.
 fn linked() -> Vec<N> {
     vec![
         N::goal("demo"),
         N::goal("demo.panel").says(&["demo.shell supplies the hook `onNeedsAccess`"]),
-        N::task("demo.panel.view").uses(&["onNeedsAccess"]),
+        view().uses(&["onNeedsAccess"]),
         N::goal("demo.shell"),
         N::task("demo.shell.menu"),
     ]
@@ -572,7 +592,7 @@ fn a_running_task_on_an_open_join_is_not_changed() {
 #[test]
 fn a_link_with_no_task_among_its_sides_is_put_on_the_named_goal() {
     let mut nodes = linked();
-    nodes[2] = N::task("demo.panel.view");
+    nodes[2] = view();
     let rig = Rig::new(nodes);
 
     assert_eq!(held_by_joins(&rig.get("demo.shell")), [LINK]);
@@ -584,7 +604,7 @@ fn a_link_with_no_task_among_its_sides_is_put_on_the_named_goal() {
 fn a_link_named_to_a_task_that_does_not_mention_it_is_put_on_the_goal_above_the_task() {
     let mut nodes = linked();
     nodes[1] = N::goal("demo.panel").says(&["demo.shell.menu supplies `onNeedsAccess`"]);
-    nodes[2] = N::task("demo.panel.view");
+    nodes[2] = view();
     let rig = Rig::new(nodes);
 
     assert_eq!(held_by_joins(&rig.get("demo.shell")), [LINK]);
@@ -629,6 +649,207 @@ fn a_job_plan_is_refused_for_a_held_task_and_says_which_join_holds_it() {
 
     let reason = err.extra["reason"].as_str().unwrap();
     assert!(reason.contains(&line), "{reason}");
+}
+
+// ---------------------------------------------------------------------------
+// A hold is shown, never written
+// ---------------------------------------------------------------------------
+
+/// [`twice`] before its makers collide: `store` makes something else.
+fn not_yet_twice() -> Vec<N> {
+    let mut nodes = twice();
+    nodes[6] = N::task(STORE).creates(&["StoreState"]);
+    nodes
+}
+
+/// No file under the root, and no history line, differs from `before`.
+#[track_caller]
+fn assert_unwritten(rig: &Rig, before: &(BTreeMap<PathBuf, Vec<u8>>, Option<Vec<u8>>)) {
+    let (files, history) = rig.snapshot();
+    let written: Vec<&PathBuf> = files
+        .iter()
+        .filter(|(path, bytes)| before.0.get(*path) != Some(*bytes))
+        .map(|(path, _)| path)
+        .collect();
+    assert!(written.is_empty(), "written: {written:?}");
+    assert_eq!(files.len(), before.0.len(), "a file was removed");
+    let text = |h: &Option<Vec<u8>>| {
+        h.as_deref()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+    };
+    assert_eq!(text(&history), text(&before.1), "history");
+}
+
+#[track_caller]
+fn assert_no_attention(rig: &Rig, id: &str, reason: &str) {
+    let attention = ids(&rig.get(id)["attention"]);
+    assert!(
+        !attention.contains(&reason.to_string()),
+        "{id}: {attention:?}"
+    );
+}
+
+// Also L5-11: none of these files has a field that joins added.
+#[test]
+fn a_join_that_comes_to_hold_tasks_is_shown_but_writes_nothing_into_any_node_file() {
+    let rig = Rig::new(not_yet_twice());
+    assert_ready(&rig, PANEL);
+    assert_ready(&rig, STORE);
+
+    rig.write(&store());
+    let before = rig.snapshot();
+
+    for _ in 0..2 {
+        rig.ok("lambert.list", json!({}));
+        assert_unwritten(&rig, &before);
+        rig.report("demo");
+        rig.full_report("demo");
+        for id in [PANEL, STORE] {
+            assert_held(&rig, id, TWICE);
+            assert!(ids(&rig.get(id)["attention"]).contains(&"open_join".to_string()));
+        }
+        for id in [PANEL, STORE, "demo.ui", "demo.net", "demo.net.poll", "demo"] {
+            assert_no_attention(&rig, id, "status_drift");
+        }
+        rig.refused("lambert.job_plan", json!({ "node_id": PANEL }), "not_ready");
+        assert_unwritten(&rig, &before);
+    }
+
+    // Nothing was written to hold them, so nothing is left to undo.
+    rig.settle(separate());
+    for id in [PANEL, STORE] {
+        assert_ready(&rig, id);
+        assert_eq!(rig.front(id)["status"], "ready", "{id}");
+        assert_no_attention(&rig, id, "status_drift");
+    }
+}
+
+#[test]
+fn a_done_written_by_hand_into_a_task_that_a_join_holds_stays_on_disk() {
+    let rig = Rig::new(not_yet_twice());
+    let panel_done = N {
+        status: "done",
+        ..panel()
+    };
+    let store_done = N {
+        status: "done",
+        ..store()
+    };
+
+    // Written in the same moment as the join appears.
+    rig.write(&store());
+    rig.write(&panel_done);
+    for _ in 0..2 {
+        rig.ok("lambert.list", json!({}));
+        rig.report("demo");
+        assert_eq!(rig.file(PANEL), panel_done.text());
+    }
+
+    // Written once the join has been holding the task for a while.
+    rig.write(&store_done);
+    for _ in 0..2 {
+        rig.ok("lambert.list", json!({}));
+        rig.report("demo");
+        assert_eq!(rig.file(STORE), store_done.text());
+    }
+}
+
+#[test]
+fn a_task_created_onto_an_open_join_is_stored_ready_and_shown_blocked() {
+    let mut nodes = twice();
+    nodes.pop();
+    let rig = Rig::new(nodes);
+
+    rig.ok(
+        "lambert.node_create",
+        json!({
+            "parent_id": "demo.net.poll", "node_id": STORE, "title": "Store", "grain": "task",
+            "approach": {
+                "summary": "Keep the state.", "commits_to": ["one store"],
+                "touches": ["src/store.rs"], "interfaces": { "creates": ["PanelState"] },
+            },
+            "done_when": "The store answers.",
+        }),
+    );
+
+    assert_eq!(rig.front(STORE)["status"], "ready");
+    assert_held(&rig, STORE, TWICE);
+    assert_held(&rig, PANEL, TWICE);
+    for id in [PANEL, STORE] {
+        assert_eq!(rig.front(id)["status"], "ready", "{id}");
+    }
+}
+
+#[test]
+fn in_a_plan_that_never_says_what_it_creates_joins_are_listed_but_hold_nothing() {
+    let mut nodes = twice();
+    nodes[2] = N::task(PANEL).changes(&["PanelState"]);
+    nodes[6] = N::task(STORE).changes(&["PanelState"]);
+    let rig = Rig::new(nodes);
+
+    let report = rig.report("demo");
+    assert_eq!(join(&report, TWICE)["state"], "open", "{report}");
+    for id in [PANEL, STORE] {
+        assert_ready(&rig, id);
+        rig.ok("lambert.job_plan", json!({ "node_id": id }));
+    }
+
+    let mut nodes = linked();
+    nodes[2] = N::task("demo.panel.view").uses(&["onNeedsAccess"]);
+    let rig = Rig::new(nodes);
+
+    let report = rig.report("demo");
+    assert_eq!(join(&report, LINK)["state"], "open", "{report}");
+    assert_ready(&rig, "demo.panel.view");
+}
+
+#[test]
+fn a_join_whose_tasks_are_all_done_holds_nothing_and_says_it_is_finished() {
+    let mut nodes = twice();
+    nodes[2] = panel().jobs(&["job-1"]);
+    nodes[6] = store().jobs(&["job-2"]);
+    let rig = Rig::with(
+        nodes,
+        FakeSources::new()
+            .with_job(job("job-1").state(JobState::Succeeded))
+            .with_job(job("job-2").state(JobState::Succeeded)),
+    );
+
+    let report = rig.full_report("demo");
+
+    assert_eq!(join(&report, TWICE)["finished"], true, "{report}");
+    for id in [PANEL, STORE] {
+        let node = rig.get(id);
+        assert_eq!(node["status"], "done", "{node}");
+        assert!(node.get("open_joins").is_none(), "{node}");
+    }
+    for id in [PANEL, STORE, "demo.ui", "demo.net", "demo"] {
+        assert_no_attention(&rig, id, "open_join");
+    }
+}
+
+#[test]
+fn a_link_whose_named_node_has_finished_is_listed_as_finished_and_raises_nothing() {
+    // With and without the asking task declaring the name.
+    for asking in [view(), view().uses(&["onNeedsAccess"])] {
+        let mut nodes = linked();
+        nodes[2] = asking;
+        nodes[4] = N::task("demo.shell.menu").jobs(&["job-1"]);
+        let rig = Rig::with(
+            nodes,
+            FakeSources::new().with_job(job("job-1").state(JobState::Succeeded)),
+        );
+
+        let report = rig.full_report("demo");
+
+        assert_eq!(join(&report, LINK)["finished"], true, "{report}");
+        assert_ready(&rig, "demo.panel.view");
+        for id in ["demo.shell", "demo.panel", "demo"] {
+            let node = rig.get(id);
+            assert!(node.get("open_joins").is_none(), "{node}");
+            assert_no_attention(&rig, id, "open_join");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -789,6 +1010,62 @@ fn going_first_when_that_would_make_a_loop_is_refused_and_changes_no_file() {
     );
 }
 
+#[test]
+fn an_owner_that_is_superseded_or_abandoned_is_refused() {
+    let superseded = N {
+        extra: format!("superseded_by: {PANEL}\n"),
+        ..N::task(THEME)
+    };
+    let abandoned = N {
+        status: "abandoned",
+        ..N::task(THEME)
+    };
+    for gone in [abandoned, superseded] {
+        let mut nodes = twice();
+        nodes[3] = gone;
+        let rig = Rig::new(nodes);
+
+        rig.refused(
+            "lambert.join_settle",
+            settle_args("owner", json!({ "owner": THEME })),
+            "invalid_args",
+        );
+    }
+}
+
+#[test]
+fn going_first_may_already_wait_for_a_side_that_is_finished() {
+    let mut nodes = twice();
+    nodes[2] = panel().after(&[STORE]);
+    nodes[6] = store().jobs(&["job-1"]);
+    let rig = Rig::with(
+        nodes,
+        FakeSources::new().with_job(job("job-1").state(JobState::Succeeded)),
+    );
+
+    rig.settle(settle_args("first", json!({ "first": PANEL })));
+
+    assert_eq!(rig.front(STORE)["after"], json!([]));
+    assert_ready(&rig, PANEL);
+    assert_answered(&rig, TWICE, "first");
+}
+
+#[test]
+fn a_contract_or_proof_that_is_not_text_is_refused_and_changes_no_file() {
+    let rig = Rig::new(twice());
+    rig.report("demo");
+
+    for key in ["contract", "proof"] {
+        for value in [json!(5), json!(["docs/a.json"]), json!({ "path": "a" })] {
+            rig.refused(
+                "lambert.join_settle",
+                settle_args("owner", json!({ "owner": PANEL, (key): value })),
+                "invalid_args",
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // L5-4: the same thing in two languages
 // ---------------------------------------------------------------------------
@@ -887,6 +1164,55 @@ fn saying_two_names_are_the_same_thing_lists_a_join_with_its_contract() {
     assert_ready(&rig, "demo.app.msg");
 }
 
+const MESSAGES: &str = "same_thing:rust+swift:PanelMessage,PanelMsg";
+
+/// Two names, each made by one task; `app` touches `app_file`.
+fn two_names(app_file: &str) -> Vec<N> {
+    let mut nodes = two_languages();
+    nodes[4] = N::task("demo.app.msg")
+        .creates(&["PanelMessage"])
+        .touches(&[app_file]);
+    nodes
+}
+
+fn same_messages() -> Value {
+    json!({
+        "node_id": "demo", "answer": "same_thing", "names": ["PanelMsg", "PanelMessage"],
+        "tasks": ["demo.core.msg", "demo.app.msg"],
+    })
+}
+
+#[test]
+fn tasks_that_are_all_in_one_known_language_are_not_one_thing_in_two() {
+    let rig = Rig::new(two_names("src/message.rs"));
+
+    rig.refused("lambert.join_settle", same_messages(), "invalid_args");
+}
+
+#[test]
+fn a_task_of_unknown_language_may_be_the_other_side_of_a_same_thing_answer() {
+    let rig = Rig::new(two_names("scripts/build"));
+
+    rig.settle(same_messages());
+}
+
+#[test]
+fn a_same_thing_join_is_no_longer_listed_once_its_sides_are_all_in_one_language() {
+    let rig = Rig::new(two_names("app/Message.swift"));
+    rig.settle(same_messages());
+    join(&rig.full_report("demo"), MESSAGES);
+
+    rig.write(
+        &N::task("demo.app.msg")
+            .creates(&["PanelMessage"])
+            .touches(&["src/message.rs"]),
+    );
+
+    assert_eq!(rig.full_report("demo")["joins"], json!([]));
+    assert_ready(&rig, "demo.core.msg");
+    assert_ready(&rig, "demo.app.msg");
+}
+
 // ---------------------------------------------------------------------------
 // L5-7: when an answer stops holding
 // ---------------------------------------------------------------------------
@@ -928,6 +1254,23 @@ fn an_answered_join_opens_again_when_a_new_maker_of_the_name_appears() {
     assert_reopened(&rig);
 }
 
+/// Plan `demo.panel` again so that it commits to `line`.
+fn replan_panel(rig: &Rig, line: &str) {
+    // The answer is stored on `demo.panel`, so the edit must keep its file.
+    rig.ok(
+        "lambert.node_update",
+        json!({
+            "node_id": "demo.panel",
+            "reason": "The wording moved.",
+            "approach": {
+                "summary": "Show the panel.",
+                "constraints_read": [],
+                "commits_to": [line],
+            },
+        }),
+    );
+}
+
 #[test]
 fn an_answered_link_opens_again_when_a_statement_about_it_changes_and_shows_the_old_answer() {
     let rig = Rig::new(linked());
@@ -941,24 +1284,55 @@ fn an_answered_link_opens_again_when_a_statement_about_it_changes_and_shows_the_
         "The menu test taps a row."
     );
 
-    // The answer is stored on `demo.panel`, so the edit must keep its file.
-    rig.ok(
-        "lambert.node_update",
-        json!({
-            "node_id": "demo.panel",
-            "reason": "The banner has a name now.",
-            "approach": {
-                "summary": "Show the panel.",
-                "constraints_read": [],
-                "commits_to": ["demo.shell connects `onNeedsAccess` to `showBanner`"],
-            },
-        }),
-    );
+    replan_panel(&rig, "demo.shell will wire the hook `onNeedsAccess`");
 
     let report = rig.report("demo");
-    let found = join(&report, "link:any:onNeedsAccess,showBanner");
+    let found = join(&report, LINK);
     assert_eq!(found["state"], "reopened", "{found}");
     assert_eq!(found["was"]["owner"], "demo.shell.menu", "{found}");
+}
+
+#[test]
+fn an_answer_to_a_link_is_neither_shown_nor_taken_for_a_link_with_other_names() {
+    let mut nodes = linked();
+    nodes.extend([N::goal("demo.other"), N::task("demo.other.fix")]);
+    let rig = Rig::new(nodes);
+    rig.settle(json!({
+        "node_id": "demo", "join": LINK, "answer": "owner", "owner": "demo.other.fix",
+    }));
+
+    replan_panel(&rig, "demo.shell connects `onNeedsAccess` to `showBanner`");
+
+    let wider = "link:any:onNeedsAccess,showBanner";
+    let assert_plain_open = || {
+        let report = rig.report("demo");
+        let found = join(&report, wider);
+        assert_eq!(found["state"], "open", "{found}");
+        assert!(found.get("was").is_none(), "{found}");
+        assert!(found.get("answer").is_none(), "{found}");
+    };
+    assert_plain_open();
+    // The owner of the other answer does not work for this link.
+    rig.write(&N::task("demo.other.fix").creates(&["onNeedsAccess", "showBanner"]));
+    assert_plain_open();
+}
+
+#[test]
+fn the_owner_of_a_link_answer_counts_for_every_statement() {
+    let shell = |line: &str| N::goal("demo.shell").says(&[line]);
+    let mut nodes = linked();
+    nodes[2] = view();
+    nodes[3] = shell("demo.panel connects the hook `onNeedsAccess`");
+    nodes.extend([N::goal("demo.other"), N::task("demo.other.fix")]);
+    let rig = Rig::new(nodes);
+    rig.settle(json!({
+        "node_id": "demo", "join": LINK, "answer": "owner", "owner": "demo.other.fix",
+    }));
+
+    rig.write(&N::task("demo.other.fix").creates(&["onNeedsAccess"]));
+    rig.write(&shell("demo.panel will wire the hook `onNeedsAccess`"));
+
+    assert_eq!(join(&rig.full_report("demo"), LINK)["state"], "answered");
 }
 
 #[test]
@@ -1314,6 +1688,104 @@ fn a_new_task_on_an_answered_busy_file_proposes_an_order_again() {
     assert_eq!(held_by_joins(&rig.get("demo.hub")), [BUSY]);
 }
 
+// Node files allow a priority on roots only, so among the tasks of a stored
+// plan only the id decides; tests/joins.rs has the tie-break by priority.
+#[test]
+fn the_proposed_order_keeps_what_must_come_first_and_otherwise_goes_by_id() {
+    let mut nodes = crowded(5, HUB);
+    // g1's task already waits for g3's.
+    nodes[3] = N::task("demo.hub.g1.t")
+        .touches(&[HUB])
+        .after(&["demo.hub.g3.t"]);
+    let rig = Rig::new(nodes);
+
+    let order = ids(&busy(&rig.report("demo"), BUSY)["tasks"]);
+
+    let wanted: Vec<String> = [2, 3, 1, 4, 5]
+        .iter()
+        .map(|g| format!("demo.hub.g{g}.t"))
+        .collect();
+    assert_eq!(order, wanted);
+}
+
+/// 300 tasks in 30 goals: each goal asks the next for a hook, ten names are
+/// made once in every goal, and each of ten files is touched by thirty tasks.
+fn large() -> Vec<N> {
+    let mut nodes = vec![N::goal("demo")];
+    for g in 0..30 {
+        let goal = format!("demo.g{g}");
+        let line = format!("demo.g{} supplies the hook `onEvent{g}`", (g + 1) % 30);
+        nodes.push(N::goal(&goal).says(&[line.as_str()]));
+        for t in 0..10 {
+            let id = format!("{goal}.t{t}");
+            let own = format!("src/{id}.rs");
+            let hub = format!("src/hub{t}.rs");
+            let widget = format!("Widget{g}x{t}");
+            let shared = format!("Shared{t}");
+            let used = format!("onEvent{}", (g + t) % 30);
+            nodes.push(
+                N::task(&id)
+                    .touches(&[own.as_str(), hub.as_str()])
+                    .creates(&[widget.as_str(), shared.as_str()])
+                    .uses(&[used.as_str()]),
+            );
+        }
+    }
+    nodes
+}
+
+/// The best of three: a busy machine can slow any one run.
+fn best_of_three(mut run: impl FnMut()) -> Duration {
+    (0..3)
+        .map(|_| {
+            let started = Instant::now();
+            run();
+            started.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+#[test]
+fn a_plan_of_300_tasks_with_joins_and_busy_files_is_computed_in_under_a_second() {
+    let rig = Rig::new(large());
+    let root = rig.abs("");
+    let tree = Tree::build(&Repository::new(root.clone()).scan());
+    let links = link_all(&tree, &rig.sources, &root);
+    let computed = compute(&tree, &links, &HashMap::new());
+    assert!(!computed.joins().is_empty());
+    assert_eq!(computed.busy_files().len(), 10);
+
+    let took = best_of_three(|| {
+        compute(&tree, &links, &HashMap::new());
+    });
+
+    assert!(took < Duration::from_secs(1), "took {took:?}");
+}
+
+// Any read of this plan also works out its conflicts, which is slow in a debug
+// build and no part of the joins; so the limit is on what the listing adds. The
+// finding of joins and busy files is timed by the test above.
+#[test]
+fn listing_the_joins_of_a_plan_of_300_tasks_adds_under_a_second_to_a_read_of_it() {
+    let rig = Rig::new(large());
+    let report = rig.report("demo");
+    assert!(!list(&report, "joins").is_empty());
+    assert_eq!(list(&report, "busy_files").len(), 10);
+
+    let read = best_of_three(|| {
+        rig.ok("lambert.list", json!({}));
+    });
+    let took = best_of_three(|| {
+        rig.report("demo");
+    });
+
+    assert!(
+        took < read + Duration::from_secs(1),
+        "lambert.joins took {took:?}, and a plain read {read:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // L5-10: extra tasks for a join
 // ---------------------------------------------------------------------------
@@ -1401,17 +1873,6 @@ fn a_plan_of_5_tasks_takes_one_extra_task_by_create_or_update() {
 // ---------------------------------------------------------------------------
 // L5-11: stored files
 // ---------------------------------------------------------------------------
-
-#[test]
-fn a_node_file_without_the_new_fields_loads_and_is_not_rewritten() {
-    let rig = Rig::unread(twice(), FakeSources::new());
-    let before = rig.snapshot();
-
-    rig.get(PANEL);
-    rig.report("demo");
-
-    assert_eq!(rig.snapshot(), before);
-}
 
 const STORED: &str = "joins:\n  - key: \"made_twice:rust:Gone\"\n    answer: separate\n    \
                       by: tester\n    at: 2026-12-21\n    names: [Gone]\n    \

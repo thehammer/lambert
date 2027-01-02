@@ -1146,7 +1146,7 @@ impl Run<'_> {
     // -- statuses -----------------------------------------------------------
 
     /// Give the node, its new tasks and (in a proposal) its ancestors within
-    /// the subtree the status the tree computes for them.
+    /// the subtree the status the tree computes for their files.
     fn sync_statuses(&self, node_id: &str, new_tasks: &[String], st: &mut NodeState) -> Res<()> {
         self.draft_try(|d| {
             let mut ids: Vec<String> = vec![node_id.to_string()];
@@ -1158,7 +1158,7 @@ impl Run<'_> {
             let computed = status::compute(d.tree(), &links, &HashMap::new());
             ids.retain(|id| d.subtree().contains(id));
             for id in ids {
-                let Some(now) = computed.node(&id).map(|c| c.status) else {
+                let Some(now) = computed.node(&id).map(|c| c.on_file) else {
                     continue;
                 };
                 if d.node(&id).is_some_and(|n| n.status != now) {

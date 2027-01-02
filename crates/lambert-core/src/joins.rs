@@ -4,8 +4,13 @@
 //!
 //! - **made twice**: two or more nodes make one name in one language;
 //! - **link**: a node says another one connects something, and no task of that
-//!   other node does (see [`statements`] for how a line is read);
+//!   other node does (see [`statements`] for how a line is read). A task does by
+//!   creating or changing the name, or by saying so in a line it commits to or
+//!   is done by; listing it under `uses` is not enough;
 //! - **same thing**: an answer said that names in two languages are one thing.
+//!
+//! An open join holds the tasks on it: those that declare its names or commit to
+//! them. In an older plan, where no task says what it creates, it holds nothing.
 //!
 //! An **answer** is stored in the front matter of the lowest goal above all the
 //! sides. It holds while the sides are the same nodes and none of them was
@@ -85,8 +90,6 @@ pub struct Statement {
 pub struct JoinConflict {
     pub goal_id: String,
     pub between: [String; 2],
-    /// The nodes that conflict already holds.
-    held: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -111,15 +114,34 @@ pub struct Join {
     pub conflict: Option<JoinConflict>,
     /// A task that could own it.
     pub candidate: Option<String>,
+    /// Links without an answer only: the nodes in `named` that no task makes it
+    /// for.
+    unmade: Vec<String>,
+    /// The tasks it holds while it is open.
+    held: BTreeSet<String>,
 }
 
 impl Join {
-    /// Whether the join keeps the unstarted task `id` from being ready. A side
-    /// that the matching conflict holds is not held twice.
-    pub fn holds(&self, id: &str) -> bool {
-        self.state.is_open()
-            && self.sides.iter().any(|s| s == id)
-            && !self.conflict.as_ref().is_some_and(|c| c.held.contains(id))
+    /// The unstarted tasks that an open join keeps from being ready.
+    pub fn holds(&self) -> impl Iterator<Item = &str> {
+        let held = self.state.is_open().then_some(&self.held);
+        held.into_iter().flatten().map(String::as_str)
+    }
+
+    /// The nodes said to make an open link that no task of theirs makes.
+    pub fn unmade(&self) -> &[String] {
+        &self.unmade
+    }
+
+    /// Whether nothing is left to hold or to raise: every task on the join is
+    /// done, or every node that was still to make the link is.
+    pub fn is_finished(&self, tree: &Tree, is_done: impl Fn(&str) -> bool) -> bool {
+        let is_task = |id: &&String| tree.node(id).is_some_and(|f| f.node.grain == Grain::Task);
+        let tasks: Vec<&String> = self.sides.iter().filter(is_task).collect();
+        let makers: Vec<&String> = self.unmade.iter().collect();
+        [tasks, makers]
+            .iter()
+            .any(|ids| !ids.is_empty() && ids.iter().all(|id| is_done(id)))
     }
 }
 
@@ -222,17 +244,27 @@ pub(crate) fn lowest_goal<'a>(tree: &'a Tree, ids: &[String]) -> Option<&'a str>
 
 /// The key of a same-thing join: the languages of `tasks` and of the names.
 pub(crate) fn same_thing_key(tasks: &[&Node], names: &BTreeSet<String>) -> String {
-    let langs: BTreeSet<&str> = tasks
-        .iter()
-        .flat_map(|t| file_languages(t))
-        .chain(names.iter().filter(|n| n.contains("::")).map(|_| "rust"))
-        .collect();
+    let langs = languages(tasks, names);
     let language = if langs.is_empty() {
         UNKNOWN_LANGUAGE.to_string()
     } else {
         join_text(&langs, "+")
     };
     key(JoinKind::SameThing, &language, names)
+}
+
+/// Whether `tasks` are all known to be in one language, so that nothing in them
+/// is one thing in two. A task whose language is not known may be in another.
+pub(crate) fn are_one_language(tasks: &[&Node], names: &BTreeSet<String>) -> bool {
+    languages(tasks, names).len() == 1 && tasks.iter().all(|t| !file_languages(t).is_empty())
+}
+
+fn languages(tasks: &[&Node], names: &BTreeSet<String>) -> BTreeSet<&'static str> {
+    tasks
+        .iter()
+        .flat_map(|t| file_languages(t))
+        .chain(names.iter().filter(|n| n.contains("::")).map(|_| "rust"))
+        .collect()
 }
 
 /// The extra tasks a plan has for its joins, and how many it may have: 5% of
@@ -306,13 +338,14 @@ struct Plan<'a> {
     /// Whether any task says what it creates; older plans do not.
     uses_creates: bool,
     answers: Vec<&'a JoinAnswer>,
+    /// What the nodes' lines are read against; built when first asked for.
+    words: OnceCell<Vocabulary>,
     /// What each node needs, as indexes; built when first asked for.
     needs: OnceCell<Vec<Vec<usize>>>,
 }
 
 struct PlanNode<'a> {
     node: &'a Node,
-    body: &'a str,
     /// The nodes above it, nearest first.
     above: Vec<&'a str>,
 }
@@ -383,7 +416,6 @@ impl<'a> Plan<'a> {
             }
             nodes.push(PlanNode {
                 node: &file.node,
-                body: &file.body,
                 above,
             });
         }
@@ -403,6 +435,7 @@ impl<'a> Plan<'a> {
                     .is_some_and(|a| !a.interfaces.creates.is_empty())
             }),
             answers: nodes.iter().flat_map(|n| &n.node.joins).collect(),
+            words: OnceCell::new(),
             needs: OnceCell::new(),
             nodes,
         }
@@ -424,6 +457,24 @@ impl<'a> Plan<'a> {
         let mut ids: Vec<String> = of.iter().map(|&i| self.id(i).to_string()).collect();
         ids.sort();
         ids
+    }
+
+    fn words(&self) -> &Vocabulary {
+        self.words.get_or_init(|| {
+            let ids = self.nodes.iter().map(|n| n.node.node_id.as_str());
+            let names = self.nodes.iter().flat_map(|n| declared(n.node));
+            Vocabulary::new(self.root_id, ids, names.map(|(_, name)| name))
+        })
+    }
+
+    /// The tasks among `sides` that an open join holds: none in an older plan,
+    /// which was not written with joins in mind.
+    fn held(&self, sides: impl IntoIterator<Item = usize>) -> BTreeSet<String> {
+        sides
+            .into_iter()
+            .filter(|&i| self.uses_creates && self.nodes[i].is_task())
+            .map(|i| self.id(i).to_string())
+            .collect()
     }
 
     /// The nodes that must be finished before node `i`, at any remove.
@@ -650,14 +701,19 @@ impl<'a> Plan<'a> {
         let sides = self.ids(makers);
         let conflict = self.conflict_over(name, pairs);
         let mut answer = self.answer(&key);
+        let mut held = self.held(makers.iter().copied());
         let state = match &conflict {
-            Some((_, true)) => {
+            Some((_, in_conflict)) if in_conflict.is_empty() => {
                 // The conflict settles it, so an answer that no longer holds
                 // is nobody's.
                 answer = answer.filter(|a| self.still_holds(a, &sides));
                 JoinState::Answered
             }
-            Some((_, false)) => JoinState::Open,
+            Some((_, in_conflict)) => {
+                // What the conflict holds is not held twice.
+                held.retain(|id| !in_conflict.contains(id));
+                JoinState::Open
+            }
             None => self.answered_or_open(answer, &sides),
         };
         let (last, others) = sides.split_last().expect("a join has sides");
@@ -672,6 +728,8 @@ impl<'a> Plan<'a> {
             named: Vec::new(),
             statements: Vec::new(),
             connects: Vec::new(),
+            unmade: Vec::new(),
+            held,
             answer: answer.cloned(),
             conflict: conflict.map(|(c, _)| c),
             key,
@@ -687,10 +745,15 @@ impl<'a> Plan<'a> {
             .and_then(|a| a.owner.clone())
     }
 
-    /// The conflict over `name` between every one of `pairs`, and whether all of it is
-    /// resolved. Order alone is no excuse for two goals whose tasks make one
-    /// name in different files, so such a pair is no conflict's to answer.
-    fn conflict_over(&self, name: &str, pairs: &[(usize, usize)]) -> Option<(JoinConflict, bool)> {
+    /// The conflict over `name` between every one of `pairs`, and the nodes it
+    /// holds: none once all of it is resolved. Order alone is no excuse for two
+    /// goals whose tasks make one name in different files, so such a pair is no
+    /// conflict's to answer.
+    fn conflict_over(
+        &self,
+        name: &str,
+        pairs: &[(usize, usize)],
+    ) -> Option<(JoinConflict, BTreeSet<String>)> {
         let mut clashes: Vec<InterfaceClash> = Vec::new();
         let mut held = BTreeSet::new();
         for &(a, b) in pairs {
@@ -715,23 +778,15 @@ impl<'a> Plan<'a> {
         let conflict = JoinConflict {
             goal_id: shown.goal_id,
             between: shown.between,
-            held,
         };
-        Some((conflict, open.is_none()))
+        Some((conflict, held))
     }
 
     // -- links ----------------------------------------------------------------
 
     fn links(&self) -> Vec<Join> {
-        let declared_names = self
-            .nodes
-            .iter()
-            .flat_map(|n| declared(n.node))
-            .map(|(_, name)| name);
-        let ids = self.nodes.iter().map(|n| n.node.node_id.as_str());
-        let words = Vocabulary::new(self.root_id, ids, declared_names);
-
-        let stated = self.stated(&words);
+        let words = self.words();
+        let stated = self.stated(words);
         if stated.is_empty() {
             return Vec::new();
         }
@@ -744,7 +799,7 @@ impl<'a> Plan<'a> {
             .iter()
             .map(|n| {
                 if n.is_task() {
-                    Mentions::of(n, &words, &wanted)
+                    Mentions::of(n, words, &wanted)
                 } else {
                     Mentions::default()
                 }
@@ -773,32 +828,32 @@ impl<'a> Plan<'a> {
         out
     }
 
-    /// The join of one group of statements, unless a task makes the link and
-    /// nobody was asked about it.
+    /// The join of one group of statements, unless tasks make the link and
+    /// nobody was asked about it. Each statement is for the node it names: what
+    /// a task elsewhere does is no answer to it, unless that task was made the
+    /// owner.
     fn link(&self, group: &[Stated], mentions: &[Mentions]) -> Option<Join> {
         let names: BTreeSet<String> = group.iter().flat_map(|s| s.said.names.clone()).collect();
         let key = key(JoinKind::Link, ANY_LANGUAGE, &names);
-        let answer = self.answer(&key).or_else(|| self.answer_about(&names));
+        let answer = self.answer(&key);
 
         let named: BTreeSet<&str> = group.iter().map(|s| s.said.subject.as_str()).collect();
         let owner = answer.and_then(|a| a.owner.as_deref());
-        let workers: BTreeSet<usize> = named
-            .iter()
-            .copied()
-            .chain(owner)
-            .flat_map(|id| self.tasks_within(id))
-            .collect();
-        let unmade: Vec<&Stated> = group
-            .iter()
-            .filter(|s| !workers.iter().any(|&w| mentions[w].makes(&s.said.names)))
-            .collect();
+        let is_made = |s: &&Stated| {
+            [Some(s.said.subject.as_str()), owner]
+                .into_iter()
+                .flatten()
+                .flat_map(|id| self.tasks_within(id))
+                .any(|task| mentions[task].makes(&s.said.names))
+        };
+        let unmade: Vec<&Stated> = group.iter().filter(|s| !is_made(s)).collect();
         if unmade.is_empty() && answer.is_none() {
             return None;
         }
 
         // An extra task that settles the join is not a side of it.
         let on_it: Vec<usize> = (0..self.nodes.len())
-            .filter(|&i| mentions[i].any_of(&names))
+            .filter(|&i| mentions[i].is_on(&names))
             .filter(|&i| self.nodes[i].node.for_join.as_deref() != Some(key.as_str()))
             .collect();
         let sides: BTreeSet<usize> = on_it
@@ -806,6 +861,7 @@ impl<'a> Plan<'a> {
             .copied()
             .chain(group.iter().map(|s| s.from))
             .collect();
+        let held = self.held(sides.iter().copied());
         let sides = self.ids(&sides.into_iter().collect::<Vec<_>>());
         let state = self.link_state(answer, &sides, &unmade);
 
@@ -815,17 +871,29 @@ impl<'a> Plan<'a> {
         };
         let provides = listing(self.made_by());
         let uses = listing(List::Uses);
+        let unmade: BTreeSet<&str> = unmade
+            .iter()
+            .filter(|_| state != JoinState::Answered)
+            .map(|s| s.said.subject.as_str())
+            .collect();
+        let asked = if unmade.is_empty() { &named } else { &unmade };
+        let workers: BTreeSet<usize> = asked
+            .iter()
+            .copied()
+            .chain(owner)
+            .flat_map(|id| self.tasks_within(id))
+            .collect();
         let candidate = workers
             .iter()
             .find(|w| on_it.contains(w))
             .or_else(|| workers.iter().next());
-        let named: Vec<String> = named.into_iter().map(str::to_string).collect();
+        let to_strings = |ids: &BTreeSet<&str>| ids.iter().map(|id| id.to_string()).collect();
         Some(Join {
-            line: self.link_line(&names, &named, state),
+            line: self.link_line(&names, asked, state),
             provides,
             connects: self
                 .owner(state, answer)
-                .map_or_else(|| named.clone(), |o| vec![o]),
+                .map_or_else(|| to_strings(&named), |o| vec![o]),
             uses,
             candidate: candidate.map(|&w| self.id(w).to_string()),
             statements: self.statements(group),
@@ -837,7 +905,9 @@ impl<'a> Plan<'a> {
             key,
             sides,
             state,
-            named,
+            held,
+            unmade: to_strings(&unmade),
+            named: to_strings(&named),
         })
     }
 
@@ -874,25 +944,22 @@ impl<'a> Plan<'a> {
         statements
     }
 
-    /// The latest answer to a link that had one of `names`: another statement
-    /// about it may have changed the key.
-    fn answer_about(&self, names: &BTreeSet<String>) -> Option<&'a JoinAnswer> {
-        let prefix = format!("{}:", JoinKind::Link.as_str());
-        self.answers
-            .iter()
-            .filter(|a| a.key.starts_with(&prefix) && a.names.iter().any(|n| names.contains(n)))
-            .max_by_key(|a| a.at)
-            .copied()
-    }
-
-    fn link_line(&self, names: &BTreeSet<String>, named: &[String], state: JoinState) -> String {
+    /// What is wrong with a link that the nodes in `asked` are to make.
+    fn link_line(
+        &self,
+        names: &BTreeSet<String>,
+        asked: &BTreeSet<&str>,
+        state: JoinState,
+    ) -> String {
         let what = in_ticks(names);
         // A goal and a task beneath it are one side.
-        let lowest: Vec<&String> = named
+        let lowest: Vec<&str> = asked
             .iter()
+            .copied()
             .filter(|n| {
-                let is_above = |o: &String| o != *n && self.node(o).is_some_and(|o| o.is_within(n));
-                !named.iter().any(is_above)
+                let is_above =
+                    |o: &&str| *o != *n && self.node(o).is_some_and(|node| node.is_within(n));
+                !asked.iter().any(is_above)
             })
             .collect();
         let who = join_text(&lowest, " and ");
@@ -930,18 +997,24 @@ impl<'a> Plan<'a> {
             .iter()
             .filter_map(|s| self.by_id.get(s.node_id.as_str()).copied())
             .collect();
-        if live.len() < 2 {
+        let names: BTreeSet<String> = answer.names.iter().cloned().collect();
+        let tasks: Vec<&Node> = live.iter().map(|&i| self.nodes[i].node).collect();
+        if live.len() < 2 || are_one_language(&tasks, &names) {
             return None;
         }
         let sides = self.ids(&live);
         let state = self.answered_or_open(Some(answer), &sides);
-        let last_parts: BTreeSet<String> = answer.names.iter().map(|n| name_of(n)).collect();
+        let last_parts: BTreeSet<String> = names.iter().map(|n| name_of(n)).collect();
+        let wanted: HashSet<&str> = last_parts.iter().map(String::as_str).collect();
+        let held =
+            self.held(live.iter().copied().filter(|&i| {
+                Mentions::of(&self.nodes[i], self.words(), &wanted).is_on(&last_parts)
+            }));
         let (uses, provides): (Vec<String>, Vec<String>) = sides.iter().cloned().partition(|s| {
             self.by_id.get(s.as_str()).is_some_and(|&i| {
                 self.lists(i, List::Uses, &last_parts) && !self.lists(i, List::Creates, &last_parts)
             })
         });
-        let names: BTreeSet<String> = answer.names.iter().cloned().collect();
         Some(Join {
             key: key.to_string(),
             kind: JoinKind::SameThing,
@@ -956,6 +1029,8 @@ impl<'a> Plan<'a> {
             named: Vec::new(),
             statements: Vec::new(),
             connects: Vec::new(),
+            unmade: Vec::new(),
+            held,
             answer: Some(answer.clone()),
             conflict: None,
             provides,
@@ -1093,81 +1168,77 @@ fn group_by_name(stated: Vec<Stated>) -> Vec<Vec<Stated>> {
     groups
 }
 
-/// The names a task mentions, out of those the statements are about.
+/// What a task says of the names the statements are about, by last part.
 #[derive(Default)]
 struct Mentions {
-    /// In its interfaces.
+    /// It creates or changes them, or a line it commits to or is done by has
+    /// them and does not say that someone else does it.
+    made: BTreeSet<String>,
+    /// They are in its interfaces, or written as code in a line it commits to.
     declared: BTreeSet<String>,
-    /// In its text, where it does not say that someone else does it.
-    text: BTreeSet<String>,
-    /// In a line that says someone else does it, or that it is not done.
-    handed_off: BTreeSet<String>,
-    /// Written as code anywhere in its text.
-    code: BTreeSet<String>,
 }
 
 impl Mentions {
     fn of(n: &PlanNode, words: &Vocabulary, wanted: &HashSet<&str>) -> Mentions {
-        let mut out = Mentions {
-            declared: declared(n.node)
-                .into_iter()
-                .map(|(_, name)| name_of(name))
-                .filter(|name| wanted.contains(name.as_str()))
-                .collect(),
-            ..Mentions::default()
-        };
-        let commits = n.node.approach.iter().flat_map(|a| &a.commits_to);
-        let lines = commits.chain(&n.node.done_when).map(String::as_str);
-        for text in lines.chain(n.body.split("\n\n")) {
-            out.read(text, n, words, wanted);
+        let mut out = Mentions::default();
+        for (list, name) in declared(n.node) {
+            let name = name_of(name);
+            if !wanted.contains(name.as_str()) {
+                continue;
+            }
+            if list != List::Uses {
+                out.made.insert(name.clone());
+            }
+            out.declared.insert(name);
+        }
+        for line in n.node.approach.iter().flat_map(|a| &a.commits_to) {
+            for (name, is_code) in out.read(line, n, words, wanted) {
+                if is_code {
+                    out.declared.insert(name);
+                }
+            }
+        }
+        if let Some(line) = &n.node.done_when {
+            out.read(line, n, words, wanted);
         }
         out
     }
 
-    fn read(&mut self, text: &str, n: &PlanNode, words: &Vocabulary, wanted: &HashSet<&str>) {
+    /// Takes the names `line` says the task makes, and gives every name in it,
+    /// with whether it is written as code.
+    fn read(
+        &mut self,
+        line: &str,
+        n: &PlanNode,
+        words: &Vocabulary,
+        wanted: &HashSet<&str>,
+    ) -> Vec<(String, bool)> {
         // Most text names nothing of interest, and reading words is slow.
-        if !wanted.iter().any(|name| text.contains(name)) {
-            return;
+        if !wanted.iter().any(|name| line.contains(name)) {
+            return Vec::new();
         }
-        let mentioned: Vec<(String, bool)> = words
-            .words(text)
-            .into_iter()
-            .filter(|(name, _)| wanted.contains(name.as_str()))
-            .collect();
-        if mentioned.is_empty() {
-            return;
-        }
+        let mut mentioned = words.words(line);
+        mentioned.retain(|(name, _)| wanted.contains(name.as_str()));
         let handed_off: BTreeSet<String> = words
-            .said(text)
+            .said(line)
             .into_iter()
             .filter(|s| s.negated || !n.is_within(&s.subject))
             .flat_map(|s| s.names)
             .collect();
-        for (name, code) in mentioned {
-            if code {
-                self.code.insert(name.clone());
-            }
-            if !handed_off.contains(&name) {
-                self.text.insert(name);
-            }
-        }
-        self.handed_off.extend(handed_off);
+        let own = mentioned.iter().map(|(name, _)| name);
+        self.made
+            .extend(own.filter(|name| !handed_off.contains(*name)).cloned());
+        mentioned
     }
 
-    /// Whether the task makes the link between `names`: it mentions them all,
-    /// and not only to say that someone else supplies them.
+    /// Whether the task makes the link between `names`: all of them.
     fn makes(&self, names: &BTreeSet<String>) -> bool {
-        names.iter().all(|n| {
-            self.text.contains(n) || (self.declared.contains(n) && !self.handed_off.contains(n))
-        })
+        names.is_subset(&self.made)
     }
 
-    /// Whether the task is on a link about one of `names`. A plain word in a
-    /// sentence is not enough.
-    fn any_of(&self, names: &BTreeSet<String>) -> bool {
-        names
-            .iter()
-            .any(|n| self.declared.contains(n) || self.code.contains(n))
+    /// Whether the task is a side of a join about one of `names`.
+    fn is_on(&self, names: &BTreeSet<String>) -> bool {
+        !names.is_disjoint(&self.declared)
     }
 }
 

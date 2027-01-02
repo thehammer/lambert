@@ -499,7 +499,7 @@ fn blank_node(
     }
 }
 
-/// What the status computation gives `node` once it is in the tree.
+/// What the status computation gives the file of `node` once it is in the tree.
 fn task_status(view: &View, node: &Node, path: &Path, root_id: &str, body: &str) -> Status {
     let mut snapshot = view.snapshot().clone();
     snapshot.files.push(NodeFile {
@@ -515,7 +515,7 @@ fn task_status(view: &View, node: &Node, path: &Path, root_id: &str, body: &str)
     let tree = Tree::build(&snapshot);
     compute(&tree, view.links(), &HashMap::new())
         .node(&node.node_id)
-        .map_or(Status::Ready, |c| c.status)
+        .map_or(Status::Ready, |c| c.on_file)
 }
 
 // ---------------------------------------------------------------------------
