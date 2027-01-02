@@ -93,6 +93,27 @@ pub struct Warning {
 }
 
 impl Warning {
+    /// A warning as first found, its line starting with `before`.
+    fn unanswered(
+        key: String,
+        kind: WarningKind,
+        before: &str,
+        tasks: Vec<String>,
+        prs: Vec<PrRef>,
+        names: Vec<WarnedName>,
+    ) -> Warning {
+        Warning {
+            line: line(before, &names, &prs),
+            key,
+            kind,
+            tasks,
+            prs,
+            names,
+            state: JoinState::Open,
+            answer: None,
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.state.is_open()
     }
@@ -207,6 +228,11 @@ impl<'a> Pr<'a> {
         }
     }
 
+    /// The names it adds; none when it was not checked.
+    fn added(&self) -> impl Iterator<Item = &'a PrName> {
+        self.names().into_iter().flat_map(|n| &n.names)
+    }
+
     fn is_compared(&self) -> bool {
         self.status != PrStatus::Closed && !self.nodes.is_empty()
     }
@@ -288,7 +314,11 @@ fn kept_apart(joins: &[Join]) -> KeptApart<'_> {
         });
         if says_so {
             for name in &join.names {
-                out.entry(name_of(name)).or_default().push(&join.sides);
+                // A code name is known by its last part; a dotted setting key
+                // is whole.
+                for known_as in [name_of(name), without_call(name).to_string()] {
+                    out.entry(known_as).or_default().push(&join.sides);
+                }
             }
         }
     }
@@ -302,6 +332,19 @@ fn is_kept_apart(kept: &KeptApart, name: &str, a: &str, b: &str) -> bool {
             has(a) && has(b)
         })
     })
+}
+
+/// Whether a declared name is a path or a file name. No added line need have
+/// it as a word, and its last part is only an extension.
+fn is_file(declared: &str) -> bool {
+    const EXTENSIONS: &[&str] = &[
+        "rs", "swift", "toml", "json", "yaml", "yml", "md", "py", "ts", "tsx", "js", "sh", "sql",
+        "go", "rb", "kt", "java", "php", "txt", "plist",
+    ];
+    declared.contains('/')
+        || without_call(declared)
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| EXTENSIONS.contains(&extension))
 }
 
 /// A function of one word is what many modules have, such as `run`.
@@ -431,11 +474,11 @@ impl<'a, 'p> Plan<'a, 'p> {
 
     fn planned_elsewhere(&self, kept: &KeptApart, pairs: &mut Pairs<'a, 'p>) {
         for &pr in &self.prs {
-            let Some(names) = pr.names() else { continue };
-            let Some(own) = self.own(pr).next() else {
+            let Some(own) = self.own(pr).next().and_then(|id| self.node(id)) else {
                 continue;
             };
-            for name in names.names.iter().filter(|n| is_telling(n)) {
+            let own = own.node_id.as_str();
+            for name in pr.added().filter(|n| is_telling(n)) {
                 let Some(planners) = self.planners(name) else {
                     continue;
                 };
@@ -455,8 +498,7 @@ impl<'a, 'p> Plan<'a, 'p> {
                     {
                         continue;
                     }
-                    let Some(own) = self.node(own) else { continue };
-                    pairs.add(&own.node_id, planner, name, pr, false);
+                    pairs.add(own, planner, name, pr, false);
                 }
             }
         }
@@ -465,8 +507,7 @@ impl<'a, 'p> Plan<'a, 'p> {
     fn added_twice(&self, kept: &KeptApart, pairs: &mut Pairs<'a, 'p>) {
         let mut adders: Adders = BTreeMap::new();
         for &pr in &self.prs {
-            let Some(names) = pr.names() else { continue };
-            for name in names.names.iter().filter(|n| is_telling(n)) {
+            for name in pr.added().filter(|n| is_telling(n)) {
                 let key = (
                     name.kind,
                     name.language.as_str(),
@@ -527,8 +568,7 @@ impl<'a, 'p> Plan<'a, 'p> {
                 .interfaces
                 .creates
                 .iter()
-                // A path is not a word a line would have.
-                .filter(|raw| !raw.contains('/'))
+                .filter(|raw| !is_file(raw))
                 .map(|raw| name_of(raw))
                 .filter(|name| !words(name).all(appears))
                 .collect();
@@ -545,16 +585,14 @@ impl<'a, 'p> Plan<'a, 'p> {
                 })
                 .collect();
             let prs: Vec<PrRef> = prs.iter().map(|p| p.reference()).collect();
-            found.push(Warning {
-                key: format!("pr_missing:{}", task.node_id),
-                kind: WarningKind::NeverAppeared,
-                line: line(&format!("{}: no PR adds ", task.node_id), &names, &prs),
-                tasks: vec![task.node_id.clone()],
+            found.push(Warning::unanswered(
+                format!("pr_missing:{}", task.node_id),
+                WarningKind::NeverAppeared,
+                &format!("{}: no PR adds ", task.node_id),
+                vec![task.node_id.clone()],
                 prs,
                 names,
-                state: JoinState::Open,
-                answer: None,
-            });
+            ));
         }
         found
     }
@@ -595,7 +633,7 @@ impl<'a, 'p> Plan<'a, 'p> {
         let mut adders: HashMap<(NameKind, &str, &str), HashSet<&str>> = HashMap::new();
         let told = |n: &&PrName| matches!(n.kind, NameKind::Type | NameKind::Setting);
         for &pr in &self.prs {
-            for name in pr.names().iter().flat_map(|n| &n.names).filter(told) {
+            for name in pr.added().filter(told) {
                 adders
                     .entry((name.kind, &name.language, &name.name))
                     .or_default()
@@ -608,7 +646,7 @@ impl<'a, 'p> Plan<'a, 'p> {
                 continue;
             };
             let mut seen = HashSet::new();
-            for name in pr.names().iter().flat_map(|n| &n.names).filter(told) {
+            for name in pr.added().filter(told) {
                 let alone =
                     adders[&(name.kind, name.language.as_str(), name.name.as_str())].len() == 1;
                 if alone
@@ -685,16 +723,14 @@ impl<'a, 'p> Pairs<'a, 'p> {
                         format!("{a} and {b}: one plans, the other adds "),
                     )
                 };
-                Warning {
-                    key: format!("pr_pair:{a}+{b}"),
+                Warning::unanswered(
+                    format!("pr_pair:{a}+{b}"),
                     kind,
-                    line: line(&before, &names, &prs),
-                    tasks: vec![a.to_string(), b.to_string()],
+                    &before,
+                    vec![a.to_string(), b.to_string()],
                     prs,
                     names,
-                    state: JoinState::Open,
-                    answer: None,
-                }
+                )
             })
             .collect()
     }

@@ -136,6 +136,8 @@ struct GitHubFile {
     status: String,
     patch: Option<String>,
     previous_filename: Option<String>,
+    /// Lines added and removed.
+    changes: Option<u64>,
 }
 
 impl From<GitHubFile> for ChangedFile {
@@ -143,6 +145,10 @@ impl From<GitHubFile> for ChangedFile {
         let status = match file.status.as_str() {
             "added" | "copied" => FileStatus::Added,
             "removed" => FileStatus::Removed,
+            // With edits and no patch, its new lines were not seen.
+            "renamed" if file.patch.is_none() && file.changes.is_some_and(|n| n > 0) => {
+                FileStatus::Modified
+            }
             "renamed" => FileStatus::Renamed,
             _ => FileStatus::Modified,
         };

@@ -2512,3 +2512,29 @@ fn a_host_that_cannot_supply_pr_names_has_every_pr_not_checked_and_none_clean() 
         assert!(check.why.as_deref().is_some_and(|w| !w.is_empty()));
     }
 }
+
+#[test]
+fn a_dotted_setting_key_answered_as_separate_is_not_a_pr_warning() {
+    let mut nodes = twice();
+    nodes[2] = N::task(PANEL).creates(&["panel.width"]).pr(1);
+    nodes[6] = N::task(STORE).creates(&["panel.width"]).pr(2);
+    let width = |file: &str| vec![added_name(NameKind::Setting, "panel.width", file)];
+    let rig = Rig::with(
+        nodes,
+        added_at("h1", &[width("src/panel.rs"), width("src/store.rs")]),
+    );
+    let pairs = |report: Value| {
+        let all = list(&report, "pr_warnings");
+        all.iter().filter(|w| w["kind"] == "added_twice").count()
+    };
+    assert_eq!(pairs(rig.report("demo")), 1);
+
+    rig.settle(json!({
+        "node_id": "demo",
+        "join": "made_twice:rust:panel.width",
+        "answer": "separate",
+        "reason": "Two widths.",
+    }));
+
+    assert_eq!(pairs(rig.full_report("demo")), 0);
+}

@@ -235,3 +235,24 @@ fn a_facts_file_that_cannot_be_read_is_an_error_naming_it() {
 
     assert!(error.contains("pr-broken.json"), "{error}");
 }
+
+#[test]
+fn a_renamed_file_that_was_also_edited_and_has_no_patch_is_not_checked() {
+    let copy = Copy::new();
+    let facts = |changes: u32| {
+        format!(
+            r#"{{"url":"{}","node_id":"demo.app.core","status":"open","head":"abc","files":[{{"filename":"core/src/b.rs","previous_filename":"core/src/a.rs","status":"renamed","changes":{changes}}}]}}"#,
+            url(99)
+        )
+    };
+    let unread = |changes: u32| {
+        fs::write(copy.facts().join("pr-99.json"), facts(changes)).unwrap();
+        copy.replay(None)
+            .not_checked
+            .iter()
+            .any(|p| p.url == url(99))
+    };
+
+    assert!(unread(900));
+    assert!(!unread(0), "a pure rename has nothing to read");
+}

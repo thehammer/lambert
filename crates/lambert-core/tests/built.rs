@@ -856,3 +856,10 @@ fn a_pr_is_compared_against_100_tasks_and_100_other_prs_in_under_a_second() {
     }
     panic!("too slow each time: {took:?}");
 }
+
+#[test]
+fn a_created_file_name_is_not_looked_for_as_a_word() {
+    let tree = plan(&[ledger().creates(&["shelf.toml", "ShelfView.swift"])]);
+
+    quiet(&run(&tree, &[pr(LEDGER, 1, nothing())]));
+}

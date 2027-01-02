@@ -34,7 +34,9 @@ pub struct ChangedFile {
     pub status: FileStatus,
     /// For a renamed file.
     pub previous_path: Option<String>,
-    /// Unified hunks, each starting `@@`; `None` when the host gave none.
+    /// Unified hunks, each starting `@@`; `None` when the host gave none. A
+    /// `Renamed` file with none is taken for a pure rename, so a host that
+    /// knows its contents changed too gives it as `Modified`.
     pub patch: Option<String>,
 }
 
@@ -109,6 +111,11 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The folders of a path, without the file's own name.
+fn folders(path: &str) -> impl Iterator<Item = &str> {
+    path.rsplit('/').skip(1)
+}
+
 fn extension(path: &str) -> Option<&str> {
     file_name(path).rsplit_once('.').map(|(_, ext)| ext)
 }
@@ -131,13 +138,11 @@ fn is_skipped(path: &str) -> bool {
 /// It is not widened itself: other rules depend on it.
 fn is_test_code(path: &str) -> bool {
     let name = file_name(path);
-    let mut folders = path.split('/');
-    folders.next_back();
     is_test_file(path)
         || ["Tests.swift", "Test.swift", "Mocks.swift"]
             .iter()
             .any(|end| name.ends_with(end))
-        || folders.any(|folder| folder.ends_with("Tests"))
+        || folders(path).any(|folder| folder.ends_with("Tests"))
 }
 
 fn is_lock_file(path: &str) -> bool {
@@ -155,8 +160,6 @@ fn is_lock_file(path: &str) -> bool {
 
 fn is_generated_path(path: &str) -> bool {
     let name = file_name(path);
-    let mut folders = path.split('/');
-    folders.next_back();
     name.contains(".generated.")
         || [
             "_generated.rs",
@@ -168,7 +171,7 @@ fn is_generated_path(path: &str) -> bool {
         ]
         .iter()
         .any(|end| name.ends_with(end))
-        || folders.any(|folder| folder.eq_ignore_ascii_case("generated"))
+        || folders(path).any(|folder| folder.eq_ignore_ascii_case("generated"))
 }
 
 // ---------------------------------------------------------------------------
@@ -185,38 +188,96 @@ struct Reading {
     removed: HashSet<(NameKind, String, String)>,
 }
 
-/// One file's patch as it is read.
-struct FileReading {
+/// What the added lines of one file's patch have.
+struct FileReading<'a> {
+    path: &'a str,
+    language: String,
+    /// A `.toml` file whose top-level keys are settings.
+    is_toml: bool,
+    /// Whether a `.toml` line is under a table header, and so not top-level.
+    in_table: bool,
     names: Vec<PrName>,
     words: Vec<String>,
     /// Set once the rest of the added lines are test code.
     rest_is_test: bool,
-    generated: bool,
+}
+
+impl<'a> FileReading<'a> {
+    fn new(path: &'a str) -> Self {
+        let language = language_of(path);
+        FileReading {
+            path,
+            is_toml: language == "toml" && file_name(path) != "Cargo.toml",
+            language,
+            in_table: false,
+            names: Vec::new(),
+            words: Vec::new(),
+            rest_is_test: false,
+        }
+    }
+
+    fn name(&mut self, kind: NameKind, name: &str) {
+        self.names.push(PrName {
+            kind,
+            name: name.to_string(),
+            language: self.language.clone(),
+            file: self.path.to_string(),
+        });
+    }
+
+    /// Read one added line: `text` as the patch has it, `line` as lexed.
+    fn added_line(&mut self, text: &str, line: &Line) {
+        if self.rest_is_test {
+            return;
+        }
+        if self.language == "rust" && !line.started_inside && is_test_attribute(&line.code) {
+            self.rest_is_test = true;
+            return;
+        }
+        self.words.extend(words(text).map(str::to_string));
+        if self.is_toml {
+            if !self.in_table && !line.started_inside {
+                if let Some(key) = toml_key(text) {
+                    self.name(NameKind::Setting, key);
+                }
+            }
+            return;
+        }
+        if !matches!(self.language.as_str(), "rust" | "swift") {
+            return;
+        }
+        if !line.started_inside {
+            if let Some((kind, name)) = top_level_declaration(&self.language, &line.code) {
+                self.name(kind, &name);
+            }
+        }
+        for key in setting_keys(&self.language, line) {
+            self.name(NameKind::Setting, key);
+        }
+        if self.language == "swift" {
+            for literal in line.literals.iter().filter(|l| is_ui_text(l)) {
+                self.name(NameKind::UiString, literal);
+            }
+        }
+    }
 }
 
 impl Reading {
     fn patch(&mut self, file: &ChangedFile, patch: &str) {
-        let language = language_of(&file.path);
-        let is_toml = language == "toml" && file_name(&file.path) != "Cargo.toml";
-        let mut here = FileReading {
-            names: Vec::new(),
-            words: Vec::new(),
-            rest_is_test: false,
-            generated: false,
-        };
+        let mut here = FileReading::new(&file.path);
         // The new side and the old side each have their own open strings.
-        let mut new_side = Lexer::new(&language);
-        let mut old_side = Lexer::new(&language);
+        let mut new_side = Lexer::new(&here.language);
+        let mut old_side = Lexer::new(&here.language);
         let mut line_number = 0usize;
-        let mut in_table = false;
+        let mut generated = false;
 
         for raw in patch.lines() {
             if raw.starts_with("@@") {
-                new_side = Lexer::new(&language);
-                old_side = Lexer::new(&language);
+                new_side = Lexer::new(&here.language);
+                old_side = Lexer::new(&here.language);
                 let (start, context) = hunk_header(raw);
                 line_number = start;
-                in_table = context.starts_with('[');
+                here.in_table = context.starts_with('[');
                 continue;
             }
             let mut chars = raw.chars();
@@ -225,75 +286,42 @@ impl Reading {
             match mark {
                 '-' => {
                     let line = old_side.line(text);
-                    self.removed_line(&language, is_toml, text, &line);
+                    self.removed_line(&here.language, here.is_toml, text, &line);
                     continue;
                 }
-                '+' | ' ' => {}
+                '+' => {}
+                ' ' => {
+                    old_side.line(text);
+                }
                 _ => continue,
-            }
-            if mark == ' ' {
-                old_side.line(text);
             }
             // A generator says so at the top of the file.
             if line_number <= 5 && (text.contains("@generated") || text.contains("DO NOT EDIT")) {
-                here.generated = true;
+                generated = true;
             }
             line_number += 1;
             let line = new_side.line(text);
-            if is_toml && !line.started_inside && text.starts_with('[') {
-                in_table = true;
+            if here.is_toml && !line.started_inside && text.starts_with('[') {
+                here.in_table = true;
             }
-            if mark != '+' || here.rest_is_test {
-                continue;
-            }
-            if language == "rust" && !line.started_inside && is_test_attribute(&line.code) {
-                here.rest_is_test = true;
-                continue;
-            }
-            here.words.extend(words(text).map(str::to_string));
-            let add = |names: &mut Vec<PrName>, kind: NameKind, name: &str| {
-                names.push(PrName {
-                    kind,
-                    name: name.to_string(),
-                    language: language.clone(),
-                    file: file.path.clone(),
-                });
-            };
-            if is_toml {
-                if !in_table && !line.started_inside {
-                    if let Some(key) = toml_key(text) {
-                        add(&mut here.names, NameKind::Setting, key);
-                    }
-                }
-                continue;
-            }
-            if !matches!(language.as_str(), "rust" | "swift") {
-                continue;
-            }
-            if !line.started_inside {
-                if let Some((kind, name)) = top_level_declaration(&language, &line.code) {
-                    add(&mut here.names, kind, &name);
-                }
-            }
-            for key in setting_keys(&language, &line) {
-                add(&mut here.names, NameKind::Setting, key);
-            }
-            if language == "swift" {
-                for literal in line.literals.iter().filter(|l| is_ui_text(l)) {
-                    add(&mut here.names, NameKind::UiString, literal);
-                }
+            if mark == '+' {
+                here.added_line(text, &line);
             }
         }
 
-        if here.generated {
-            return;
+        if !generated {
+            self.keep(file.status, here);
         }
-        if file.status == FileStatus::Added {
+    }
+
+    /// Take what one file added into what the pull request adds.
+    fn keep(&mut self, status: FileStatus, here: FileReading) {
+        if status == FileStatus::Added {
             self.names.push(PrName {
                 kind: NameKind::File,
-                name: file.path.clone(),
-                language: language.clone(),
-                file: file.path.clone(),
+                name: here.path.to_string(),
+                language: here.language,
+                file: here.path.to_string(),
             });
         }
         self.names.extend(here.names);
@@ -683,36 +711,12 @@ impl Lexer {
                     }
                     // A char literal, which may hold a quote; else a lifetime.
                     if self.rust && c == '\'' {
-                        let length = match chars.get(i + 1) {
-                            Some('\\') => chars
-                                .iter()
-                                .skip(i + 3)
-                                .position(|&c| c == '\'')
-                                .map(|at| at + 4),
-                            _ => (chars.get(i + 2) == Some(&'\'')).then_some(3),
-                        };
                         line.code.push(c);
-                        i += length.unwrap_or(1);
+                        i += char_literal_length(&chars[i..]).unwrap_or(1);
                         continue;
                     }
-                    let hashes = chars[i..].iter().take_while(|&&c| c == '#').count();
-                    let is_raw_prefix = self.rust
-                        && c == 'r'
-                        && !line
-                            .code
-                            .ends_with(|p: char| p.is_alphanumeric() && p != 'b');
-                    let raw_hashes = is_raw_prefix
-                        .then(|| chars[i + 1..].iter().take_while(|&&c| c == '#').count())
-                        .filter(|n| chars.get(i + 1 + n) == Some(&'"'));
-                    let opening = match raw_hashes {
-                        Some(n) => Some((i + 1 + n, n, true)),
-                        None if c == '"' => Some((i, 0, false)),
-                        None if !self.rust && hashes > 0 && chars.get(i + hashes) == Some(&'"') => {
-                            Some((i + hashes, hashes, false))
-                        }
-                        None => None,
-                    };
-                    let Some((quote, hashes, raw)) = opening else {
+                    let Some((quote, hashes, raw)) = self.string_opening(&chars, i, &line.code)
+                    else {
                         line.code.push(c);
                         i += 1;
                         continue;
@@ -745,6 +749,43 @@ impl Lexer {
             self.open = Open::Nothing;
         }
         line
+    }
+
+    /// The string that opens at `chars[i]`, if one does: where its first quote
+    /// is, how many `#` go with it, and whether it is a Rust raw string. `code`
+    /// is the line's code so far.
+    fn string_opening(&self, chars: &[char], i: usize, code: &str) -> Option<(usize, usize, bool)> {
+        let hashes_from = |at: usize| chars[at..].iter().take_while(|&&c| c == '#').count();
+        let quote_at = |at: usize| chars.get(at) == Some(&'"');
+        // `r` starts a raw string unless it ends a word; `br` does too.
+        let is_raw_prefix = self.rust
+            && chars[i] == 'r'
+            && !code.ends_with(|p: char| p.is_alphanumeric() && p != 'b');
+        if is_raw_prefix {
+            let hashes = hashes_from(i + 1);
+            if quote_at(i + 1 + hashes) {
+                return Some((i + 1 + hashes, hashes, true));
+            }
+        }
+        if quote_at(i) {
+            return Some((i, 0, false));
+        }
+        // Swift's `#"…"#`.
+        let hashes = hashes_from(i);
+        (!self.rust && hashes > 0 && quote_at(i + hashes)).then_some((i + hashes, hashes, false))
+    }
+}
+
+/// The length of the Rust char literal that `chars`, starting `'`, starts with;
+/// `None` for a lifetime.
+fn char_literal_length(chars: &[char]) -> Option<usize> {
+    match chars.get(1) {
+        Some('\\') => chars
+            .iter()
+            .skip(3)
+            .position(|&c| c == '\'')
+            .map(|at| at + 4),
+        _ => (chars.get(2) == Some(&'\'')).then_some(3),
     }
 }
 
