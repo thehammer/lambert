@@ -22,6 +22,12 @@
 //! - A clause with a [`NEGATIONS`] word, or that starts with "if", says nothing.
 //!
 //! A sentence these rules do not follow is missed rather than guessed at.
+//!
+//! That is right for finding a link and wrong for closing one: a task's line
+//! that leaves the work to another node, and is not read so, hides the link.
+//! [`Vocabulary::hands_off`] therefore reads loosely. Any word that may be
+//! another node, before any form of a connecting verb or after its "by", is
+//! enough.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -35,6 +41,12 @@ struct Verb {
     particle: Option<&'static str>,
     /// Two names after it are two things, not the two ends of one link.
     apart: bool,
+}
+
+impl Verb {
+    fn has_form(&self, word: &Word) -> bool {
+        is_one_of(word, &[self.bare, self.third, self.ing, self.past])
+    }
 }
 
 const fn verb([bare, third, ing]: [&'static str; 3], past: &'static str) -> Verb {
@@ -96,6 +108,9 @@ const CLAUSE_STARTS: [&str; 15] = [
     "which", "that", "who", "and", "but", "so", "because", "when", "whenever", "while", "where",
     "once", "until", "after", "before",
 ];
+/// Out of [`CLAUSE_STARTS`], those whose clause may have the same subject as the
+/// one before: "`panel` draws the rows and connects `x`".
+const SAME_SUBJECT: [&str; 2] = ["and", "but"];
 const ARTICLES: [&str; 3] = ["a", "an", "the"];
 const LINKING: [&str; 2] = ["and", "or"];
 /// Words that only say what kind of node a reference is.
@@ -128,14 +143,16 @@ const FILE_ENDINGS: [&str; 20] = [
 ];
 /// How many plain words may stand between a name and the "which" about it.
 const MAX_WORDS_AFTER_NAME: usize = 2;
+/// How many words after "by" may hold who it is: "by its sibling `panel`".
+const WORDS_AFTER_BY: usize = 3;
 /// How many plain words may stand between a connecting word and its names.
 const MAX_WORDS_TO_NAME: usize = 6;
 
 /// What a plan's lines are read against.
 pub(super) struct Vocabulary {
     root_id: String,
-    /// Full ids and unique last parts, to the full id.
-    references: HashMap<String, String>,
+    /// Every full id, by its last part.
+    ids: HashMap<String, Vec<String>>,
     /// The last part of every name a node declares.
     declared: HashSet<String>,
 }
@@ -156,24 +173,29 @@ impl Vocabulary {
         ids: impl Iterator<Item = &'a str>,
         declared: impl Iterator<Item = &'a str>,
     ) -> Self {
-        let mut full = HashMap::new();
-        let mut last: HashMap<&str, Option<&str>> = HashMap::new();
+        let mut by_last_part: HashMap<String, Vec<String>> = HashMap::new();
         for id in ids {
-            full.insert(id.to_string(), id.to_string());
-            last.entry(last_part(id))
-                .and_modify(|known| *known = None)
-                .or_insert(Some(id));
+            by_last_part
+                .entry(last_part(id).to_string())
+                .or_default()
+                .push(id.to_string());
         }
-        let mut references: HashMap<String, String> = last
-            .into_iter()
-            .filter_map(|(part, id)| Some((part.to_string(), id?.to_string())))
-            .collect();
-        references.extend(full);
         Vocabulary {
             root_id: root_id.to_string(),
-            references,
+            ids: by_last_part,
             declared: declared.map(name_of).filter(|n| !n.is_empty()).collect(),
         }
+    }
+
+    /// The node `text` refers to: a full id, or a last part only one node has.
+    fn node_called(&self, text: &str) -> Option<&str> {
+        let nodes = self.ids.get(last_part(text))?;
+        let only = match nodes.as_slice() {
+            [only] if last_part(text) == text => Some(only),
+            _ => None,
+        };
+        let full = nodes.iter().find(|id| *id == text);
+        full.or(only).map(String::as_str)
     }
 
     fn reference(&self, token: Option<&Token>) -> Option<&str> {
@@ -181,7 +203,7 @@ impl Vocabulary {
         if !word.ticked && word.text.chars().all(char::is_lowercase) {
             return None;
         }
-        self.references.get(&word.text).map(String::as_str)
+        self.node_called(&word.text)
     }
 
     /// The reference that ends just before `end`, and where its words start.
@@ -209,7 +231,7 @@ impl Vocabulary {
             return true;
         }
         if text.contains('.') {
-            let is_id = self.references.contains_key(text)
+            let is_id = self.node_called(text).is_some()
                 || text
                     .strip_prefix(self.root_id.as_str())
                     .is_some_and(|rest| rest.starts_with('.'));
@@ -237,6 +259,57 @@ impl Vocabulary {
             .collect()
     }
 
+    /// Whether `text` leaves connecting something to a node other than those
+    /// `is_own` holds for. Read loosely: see the top of this file.
+    pub fn hands_off(&self, text: &str, is_own: impl Fn(&str) -> bool) -> bool {
+        let tokens = tokens(text);
+        let is_other = |at: usize| {
+            let word = tokens[at].word();
+            word.is_some_and(|w| self.may_be_another(w, &is_own))
+        };
+        (0..tokens.len()).any(|at| {
+            self.is_joined_to_another(&tokens[at], &is_own)
+                || (is_any_form(&tokens, at)
+                    && (is_done_before(&tokens, at, &is_other)
+                        || is_done_by(&tokens, at, &is_other)))
+        })
+    }
+
+    /// Whether `word` may be a node, written in any way, and is not one of those
+    /// `is_own` holds for. Outside backticks a capital may only start a sentence.
+    fn may_be_another(&self, word: &Word, is_own: &impl Fn(&str) -> bool) -> bool {
+        let text = if word.ticked {
+            word.text.clone()
+        } else {
+            word.text.to_lowercase()
+        };
+        let mut nodes = self
+            .ids
+            .get(last_part(&text))
+            .into_iter()
+            .flatten()
+            .filter(|id| {
+                id.strip_suffix(text.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+            })
+            .peekable();
+        nodes.peek().is_some() && !nodes.any(|id| is_own(id))
+    }
+
+    /// "The panel-supplied `x`".
+    fn is_joined_to_another(&self, token: &Token, is_own: &impl Fn(&str) -> bool) -> bool {
+        let word = token.word().filter(|w| !w.ticked);
+        let Some((node, verb)) = word.and_then(|w| w.text.rsplit_once('-')) else {
+            return false;
+        };
+        let part = |text: &str| Word {
+            text: text.to_string(),
+            ticked: false,
+            call: false,
+        };
+        self.may_be_another(&part(node), is_own) && VERBS.iter().any(|v| v.has_form(&part(verb)))
+    }
+
     /// Whether `text` refers to a node other than `id`.
     pub fn refers_to_another(&self, text: &str, id: &str) -> bool {
         tokens(text)
@@ -254,7 +327,7 @@ impl Vocabulary {
             // A node may be called what a name is called; backticks tell.
             .filter(|w| {
                 let is_name = w.ticked && !w.text.contains('.');
-                is_name || !self.references.contains_key(&w.text)
+                is_name || self.node_called(&w.text).is_none()
             })
             .filter(|w| w.ticked || self.looks_like_code(w))
             .map(|w| last_part(&w.text).to_string())
@@ -479,9 +552,94 @@ fn is_led_by(tokens: &[Token], at: usize, words: &[&str]) -> bool {
 
 fn verb_at(tokens: &[Token], at: usize) -> Option<&'static Verb> {
     let word = tokens[at].word()?;
-    VERBS
-        .iter()
-        .find(|v| is_one_of(word, &[v.bare, v.third, v.ing, v.past]))
+    VERBS.iter().find(|v| v.has_form(word))
+}
+
+/// The words after `at`, to the end of the sentence.
+fn words_after(tokens: &[Token], at: usize) -> impl Iterator<Item = (usize, &Word)> {
+    let rest = tokens.iter().enumerate().skip(at + 1);
+    rest.take_while(|(_, t)| **t != Token::Stop)
+        .filter_map(|(i, t)| Some((i, t.word()?)))
+}
+
+/// Whether any form of a connecting verb is at `at`, used as a verb or not. The
+/// second word of one may come later: "fills `x` in".
+fn is_any_form(tokens: &[Token], at: usize) -> bool {
+    verb_at(tokens, at).is_some_and(|verb| {
+        verb.particle
+            .is_none_or(|p| words_after(tokens, at).any(|(_, w)| is_one_of(w, &[p])))
+    })
+}
+
+/// Whether one that `is_other` holds for may be the subject of the verb at `at`:
+/// it is before it in the same clause, or is the subject of the clause before,
+/// if that one goes on: "the panel, once built, connects `x`".
+fn is_done_before(tokens: &[Token], at: usize, is_other: &impl Fn(usize) -> bool) -> bool {
+    let mut after_and = false;
+    let mut commas = 0;
+    for i in (0..at).rev() {
+        let word = match &tokens[i] {
+            Token::Stop => return false,
+            Token::Comma => {
+                // "Panel, which connects `x`" goes straight on.
+                commas += usize::from(!is_relative(&tokens[i + 1]));
+                continue;
+            }
+            Token::Word(word) => word,
+        };
+        if is_other(i) {
+            if is_still_subject(tokens, i, commas, after_and) {
+                return true;
+            }
+        } else if is_one_of(word, &SAME_SUBJECT) {
+            after_and = true;
+        } else if commas == 0 && is_one_of(word, &CLAUSE_STARTS) && !is_one_of(word, &RELATIVE) {
+            // "Opens demo.panel once it connects `x`" has another subject.
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether the node at `i` may be the subject of a verb further on, with
+/// `commas` between them, and with an "and" or a "but" if `after_and`.
+fn is_still_subject(tokens: &[Token], i: usize, commas: usize, after_and: bool) -> bool {
+    // "The panel connects `x`".
+    if commas == 0 && !after_and {
+        return true;
+    }
+    let start = skip_back(tokens, i, &KINDS);
+    let before = start.checked_sub(1).map(|b| &tokens[b]);
+    if matches!(before, None | Some(Token::Stop)) {
+        return true;
+    }
+    if commas == 0 {
+        // "... while the panel draws the rows and connects `x`".
+        before
+            .and_then(Token::word)
+            .is_some_and(|w| is_one_of(w, &CLAUSE_STARTS))
+    } else {
+        // "The other goal (demo.panel) connects `x`".
+        let is_aside =
+            commas == 1 && before == Some(&Token::Comma) && tokens[i + 1] == Token::Comma;
+        is_aside && !after_and
+    }
+}
+
+/// Whether the verb at `at` is in its past form, with one that `is_other` holds
+/// for after its "by".
+fn is_done_by(tokens: &[Token], at: usize, is_other: &impl Fn(usize) -> bool) -> bool {
+    let is_past = verb_at(tokens, at)
+        .zip(tokens[at].word())
+        .is_some_and(|(verb, word)| is_one_of(word, &[verb.past]));
+    is_past
+        && words_after(tokens, at)
+            .filter(|(_, w)| is_one_of(w, &["by"]))
+            .any(|(by, _)| {
+                words_after(tokens, by)
+                    .take(WORDS_AFTER_BY)
+                    .any(|(i, _)| is_other(i))
+            })
 }
 
 /// The connecting word that starts at `at`: its verb, where what follows it
@@ -926,6 +1084,59 @@ mod tests {
             "demo.shell",
             &["onTap", "showMenu"],
         );
+    }
+
+    /// As a line of `demo.shell.menu`, in a plan where `store` is two nodes.
+    fn is_handed_off(text: &str) -> bool {
+        let ids = [
+            "demo",
+            "demo.panel",
+            "demo.panel.store",
+            "demo.shell",
+            "demo.shell.store",
+            "demo.shell.menu",
+            "demo.side-bar",
+            "demo.side-bar.shell",
+        ];
+        Vocabulary::new("demo", ids.into_iter(), std::iter::empty()).hands_off(text, |id| {
+            ["demo", "demo.shell", "demo.shell.menu"].contains(&id)
+        })
+    }
+
+    #[test]
+    fn another_node_before_any_form_of_the_verb_or_after_its_by_takes_the_work() {
+        for text in [
+            "panel fills `onTap` in",
+            "side-bar hooks `onTap` up",
+            "The side-bar-supplied `onTap` is called",
+            "panel.store supplies `onTap`",
+            "either store connects `onTap`",
+            "demo.panel, which supplies `onTap`, comes first",
+            "`onTap` is supplied, once it lands, by the sibling panel",
+            "`onTap` is called once the panel has connected it",
+            "if panel supplies `onTap`, use it",
+            "demo.panel comes first, then connects `onTap`",
+        ] {
+            assert!(is_handed_off(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn another_node_that_is_not_the_one_connecting_takes_no_work() {
+        for text in [
+            "Connects `onTap` by calling the panel",
+            "Connects `onTap`. The panel draws it",
+            "Opens the panel once it connects `onTap`",
+            "`onTap` is connected when the panel opens",
+            "Reads the list of the panel, the rows, and connects `onTap`",
+            "Draws `Panel` and connects `onTap`",
+            "`PanelView` connects `onTap`",
+            "The panel hooks `onTap` and `onHold` fire",
+            "goal shell connects `onTap`",
+            "demo connects `onTap`",
+        ] {
+            assert!(!is_handed_off(text), "{text}");
+        }
     }
 
     #[test]

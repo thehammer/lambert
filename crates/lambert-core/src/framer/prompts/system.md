@@ -108,6 +108,13 @@ behaviour in `done_when`.
   respelled name is a conflict nobody will see.
 - **`commits_to`** lists the decisions the approach makes that others may rely
   on, one short line each ("events are pushed, not polled").
+- **Say who makes each link.** When another node is to supply or connect
+  something this one relies on, say so in one `commits_to` line: name that node
+  by its full id or in backticks, and put code names in backticks ("Rows call
+  `Panel.onTap`, which `demo.shell` supplies"). Written any other way, the link
+  is not seen and nobody is asked to make it. The node that does make it lists
+  the name in its own `interfaces.creates` or `interfaces.changes`; a line
+  saying that another node does it never counts as doing it.
 - A goal may commit an approach too, and it binds every descendant. Commit one
   when the goal makes a real decision its children must share.
 

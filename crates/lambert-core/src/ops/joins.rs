@@ -134,6 +134,7 @@ fn report(view: &View, goal_id: &str, include_answered: bool) -> Value {
     let busy = busy_files_of(view, goal_id);
     let shown = |state: JoinState| include_answered || state != JoinState::Answered;
     let count = |wanted: fn(JoinState) -> bool| joins.iter().filter(|j| wanted(j.state)).count();
+    let is_live = |j: &&&Join| j.state.is_open() && !is_finished(view, j);
     let root = view.tree().root_of(goal_id);
     let (used, limit) = root.map_or((0, 1), |r| extra_tasks(view.tree(), &r.node.node_id, None));
     json!({
@@ -148,7 +149,7 @@ fn report(view: &View, goal_id: &str, include_answered: bool) -> Value {
             .map(|b| busy_json(goal_id, b))
             .collect::<Vec<_>>(),
         "counts": {
-            "open": count(JoinState::is_open),
+            "open": joins.iter().filter(is_live).count(),
             "answered": count(|s| s == JoinState::Answered),
             "not_known_yet": count(|s| s == JoinState::NotKnownYet),
             "extra_tasks": { "used": used, "limit": limit },
@@ -169,7 +170,7 @@ fn join_json(view: &View, goal_id: &str, join: &Join) -> Value {
         "uses": join.uses,
         "proof": answer.and_then(|a| a.proof.as_deref()),
         "state": join.state,
-        "finished": join.is_finished(view.tree(), |id| is_done(view, id)),
+        "finished": is_finished(view, join),
         "line": join.line,
         "statements": join.statements,
     });
@@ -200,6 +201,10 @@ fn insert_answer(
 fn is_done(view: &View, id: &str) -> bool {
     let computed = view.computed().node(id);
     computed.is_some_and(|c| c.status == Status::Done)
+}
+
+fn is_finished(view: &View, join: &Join) -> bool {
+    join.is_finished(view.tree(), |id| is_done(view, id))
 }
 
 fn is_task(tree: &Tree, id: &str) -> bool {

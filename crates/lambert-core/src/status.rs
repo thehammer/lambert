@@ -121,8 +121,8 @@ pub struct NodeComputed {
     pub held_by: Vec<HeldBy>,
     /// Tasks not started: the open joins that keep it from being ready. These
     /// are not in `blocked_on`, as no other node has to finish first. Goals:
-    /// the open links it was named to make and has no task on, and the busy
-    /// files among its tasks; they hold nothing.
+    /// the open links it is still to make that hold no task, and the busy files
+    /// among its tasks.
     pub open_joins: Vec<OpenJoin>,
     /// Tasks ready or in progress only: the unfinished entries, awaited by a
     /// goal above, that it is ahead of.
@@ -253,7 +253,8 @@ pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>)
         _ if latest_job(links, id).is_some() => Work::Started,
         _ => Work::Waiting,
     });
-    for (id, line) in lines_on_goals(&live_joins, &busy_files, tree, is_done) {
+    let is_started = |id: &str| latest_job(links, id).is_some();
+    for (id, line) in lines_on_goals(&live_joins, &busy_files, tree, is_done, is_started) {
         if let Some(c) = nodes.get_mut(id) {
             if !c.open_joins.contains(&line) {
                 c.open_joins.push(line);
@@ -285,18 +286,20 @@ fn is_task(tree: &Tree, id: &str) -> bool {
     tree.node(id).is_some_and(|f| f.node.grain == Grain::Task)
 }
 
-/// What is shown on a goal because no task carries it: an open link with no
-/// task on it, on the goals still to make it, and the proposed order of a busy
-/// file. For a named task it is the goal above: a task shows only what holds it.
+/// What is shown on a goal because no task carries it: an open link that holds
+/// no unstarted task, on the goals still to make it, and the proposed order of a
+/// busy file. For a named task it is the goal above: a task shows only what
+/// holds it.
 fn lines_on_goals<'a>(
     joins: &[&'a Join],
     busy_files: &'a [BusyFile],
     tree: &'a Tree,
     is_done: impl Fn(&str) -> bool,
+    is_started: impl Fn(&str) -> bool,
 ) -> Vec<(&'a str, OpenJoin)> {
     let links = joins
         .iter()
-        .filter(|j| j.kind == JoinKind::Link && !j.sides.iter().any(|s| is_task(tree, s)))
+        .filter(|j| j.kind == JoinKind::Link && j.holds().all(&is_started))
         .flat_map(|j| j.unmade().iter().map(move |id| (id, &j.key, &j.line)))
         .filter(|(id, _, _)| !is_done(id))
         .filter_map(|(id, key, line)| {

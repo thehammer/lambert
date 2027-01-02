@@ -824,6 +824,19 @@ fn the_configured_rules_are_bullets_in_the_last_section() {
 }
 
 #[test]
+fn the_plan_says_how_to_write_a_link_so_it_is_seen_whatever_rules_are_configured() {
+    let rig = Rig::with_settings(JobPlanSettings {
+        rules: vec![],
+        ..configured()
+    });
+
+    let text = rig.plan_text().to_lowercase();
+
+    assert_has(&text, "full id");
+    assert_has(&text, "in backticks");
+}
+
+#[test]
 fn with_no_configured_rules_there_is_no_rules_section() {
     let rig = Rig::with_settings(JobPlanSettings {
         rules: vec![],

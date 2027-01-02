@@ -665,6 +665,21 @@ fn a_task_that_only_repeats_that_someone_else_supplies_it_does_not_make_the_link
 }
 
 #[test]
+fn a_node_named_without_backticks_takes_the_link_off_the_task_that_repeats_it() {
+    let menu = || N::task("demo.shell.menu").creates(&["showMenu", "onTap"]);
+    let rows = N::task("demo.panel.rows").says(&["goal shell connects `onTap` to `showMenu`"]);
+
+    let join = only(&each_names_the_other(&[rows], &[menu()]));
+
+    assert!(matches!(join.state, JoinState::Open));
+    assert!(
+        join.line.contains("no task of demo.panel connects"),
+        "{}",
+        join.line
+    );
+}
+
+#[test]
 fn a_task_may_make_a_link_about_a_name_that_is_also_the_last_part_of_its_id() {
     let mut nodes = asked(
         "demo.shell connects `status` to `onTap`",
@@ -775,6 +790,143 @@ fn only_statement_writers_and_tasks_that_declare_or_commit_to_the_name_are_sides
     assert_eq!(
         only(&nodes).sides,
         strings(&["demo.panel", "demo.panel.log", "demo.panel.skin"])
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A line that hands a name to another node does not make it
+// ---------------------------------------------------------------------------
+
+/// Which of `lines`, written by the menu where the panel and the shell each say
+/// the other connects the hook, are wrongly taken to make the hook for the
+/// shell. Each is tried in `commits_to` and in `done_when`.
+fn taken_as_made<S: AsRef<str>>(lines: &[S], others: &[N]) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for line in lines.iter().map(AsRef::as_ref) {
+        for (place, task) in [
+            ("commits_to", menu().says(&[line])),
+            ("done_when", menu().done_when(line)),
+        ] {
+            let mut nodes = mutual(view(), task);
+            nodes.extend_from_slice(others);
+            let shell_still_owes = joins(&nodes)
+                .iter()
+                .any(|j| j.state.is_open() && j.line.contains("demo.shell"));
+            if !shell_still_owes {
+                wrong.push(format!("{place}: {line}"));
+            }
+        }
+    }
+    wrong
+}
+
+#[track_caller]
+fn assert_hands_off<S: AsRef<str>>(lines: &[S], others: &[N]) {
+    let wrong = taken_as_made(lines, others);
+    assert!(
+        wrong.is_empty(),
+        "taken to make the hook:\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_line_that_says_another_node_does_the_connecting_makes_no_name_however_the_node_is_written() {
+    assert_hands_off(
+        &[
+            "goal panel connects `onNeedsAccess`",
+            "Relies on demo.panel supplying `onNeedsAccess`",
+            "Relies on panel supplying `onNeedsAccess`",
+            "Relies on `panel` supplying `onNeedsAccess`",
+            "Relies on `demo.panel` supplying `onNeedsAccess`",
+            "the panel goal will connect `onNeedsAccess`",
+            "Waits for panel to connect `onNeedsAccess`",
+            "Waits for `demo.panel` to connect `onNeedsAccess`",
+            "Calls `onNeedsAccess`, which the panel supplies",
+            "`onNeedsAccess` is supplied by the panel",
+            "`onNeedsAccess` is wired up by goal panel",
+            "Panel connects `onNeedsAccess`",
+            "The panel, once built, connects `onNeedsAccess`",
+            "goal panel draws the rows and connects `onNeedsAccess`",
+            "`onNeedsAccess` stays as it is; goal panel connects it",
+            "Calls the panel-supplied `onNeedsAccess`",
+            "Uses the sibling goal (demo.panel) supplying `onNeedsAccess`",
+        ],
+        &[],
+    );
+}
+
+#[test]
+fn every_connecting_verb_in_any_form_hands_the_name_to_the_node_doing_it() {
+    let verbs = [
+        ["supply", "supplies", "supplying", "supplied"],
+        ["provide", "provides", "providing", "provided"],
+        ["connect", "connects", "connecting", "connected"],
+        ["wire", "wires", "wiring", "wired"],
+        ["set", "sets", "setting", "set"],
+        ["fill in", "fills in", "filling in", "filled in"],
+        ["hook up", "hooks up", "hooking up", "hooked up"],
+    ];
+    let lines: Vec<String> = verbs
+        .iter()
+        .flat_map(|[bare, third, ing, past]| {
+            [
+                format!("goal panel will {bare} `onNeedsAccess`"),
+                format!("goal panel {third} `onNeedsAccess`"),
+                format!("goal panel is {ing} `onNeedsAccess`"),
+                format!("goal panel {past} `onNeedsAccess`"),
+            ]
+        })
+        .collect();
+
+    assert_hands_off(&lines, &[]);
+}
+
+#[test]
+fn a_sibling_task_doing_the_connecting_is_another_node_too() {
+    assert_hands_off(
+        &[
+            "task dock connects `onNeedsAccess`",
+            "`onNeedsAccess` is supplied by demo.shell.dock",
+        ],
+        &[N::task("demo.shell.dock")],
+    );
+}
+
+#[test]
+fn a_last_id_part_two_nodes_share_still_hands_the_name_off() {
+    assert_hands_off(
+        &["goal panel connects `onNeedsAccess`"],
+        &[N::goal("demo.other"), N::goal("demo.other.panel")],
+    );
+}
+
+#[test]
+fn a_line_in_which_the_task_or_a_goal_above_it_does_the_connecting_makes_the_name() {
+    let mut wrong = Vec::new();
+    for line in [
+        "Connects `onNeedsAccess` to the panel",
+        "Supplies demo.panel with `onNeedsAccess`",
+        "After demo.panel lands, connects `onNeedsAccess`",
+        "Opens the panel and connects `onNeedsAccess`",
+        "The menu connects `onNeedsAccess`",
+        "goal shell supplies `onNeedsAccess`",
+        "Calls `onNeedsAccess`",
+        "Calls `onNeedsAccess` when the panel opens",
+    ] {
+        for (place, task) in [
+            ("commits_to", menu().says(&[line])),
+            ("done_when", menu().done_when(line)),
+        ] {
+            if !joins(&asked(SUPPLIES, &[task])).is_empty() {
+                wrong.push(format!("{place}: {line}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "not taken to make the hook:\n{}",
+        wrong.join("\n")
     );
 }
 

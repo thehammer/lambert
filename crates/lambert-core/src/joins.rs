@@ -6,7 +6,8 @@
 //! - **link**: a node says another one connects something, and no task of that
 //!   other node does (see [`statements`] for how a line is read). A task does by
 //!   creating or changing the name, or by saying so in a line it commits to or
-//!   is done by; listing it under `uses` is not enough;
+//!   is done by; listing it under `uses` is not enough, and neither is a line
+//!   that leaves the work to another node;
 //! - **same thing**: an answer said that names in two languages are one thing.
 //!
 //! An open join holds the tasks on it: those that declare its names or commit to
@@ -134,14 +135,18 @@ impl Join {
     }
 
     /// Whether nothing is left to hold or to raise: every task on the join is
-    /// done, or every node that was still to make the link is.
+    /// done, or, for a link, every node that is to make it. That those who asked
+    /// for a link are done does not make it.
     pub fn is_finished(&self, tree: &Tree, is_done: impl Fn(&str) -> bool) -> bool {
         let is_task = |id: &&String| tree.node(id).is_some_and(|f| f.node.grain == Grain::Task);
-        let tasks: Vec<&String> = self.sides.iter().filter(is_task).collect();
-        let makers: Vec<&String> = self.unmade.iter().collect();
-        [tasks, makers]
-            .iter()
-            .any(|ids| !ids.is_empty() && ids.iter().all(|id| is_done(id)))
+        let waited_for: Vec<&String> = match self.kind {
+            JoinKind::Link if self.unmade.is_empty() => self.connects.iter().collect(),
+            JoinKind::Link => self.unmade.iter().collect(),
+            JoinKind::MadeTwice | JoinKind::SameThing => {
+                self.sides.iter().filter(is_task).collect()
+            }
+        };
+        !waited_for.is_empty() && waited_for.iter().all(|id| is_done(id))
     }
 }
 
@@ -1180,7 +1185,7 @@ fn group_by_name(stated: Vec<Stated>) -> Vec<Vec<Stated>> {
 #[derive(Default)]
 struct Mentions {
     /// It creates or changes them, or a line it commits to or is done by has
-    /// them as code and does not say that someone else does it.
+    /// them as code and does not leave the work to another node.
     made: BTreeSet<String>,
     /// They are in its interfaces, or written as code in a line it commits to.
     declared: BTreeSet<String>,
@@ -1224,13 +1229,12 @@ impl Mentions {
         }
         let mut named = words.names_in(line);
         named.retain(|name| wanted.contains(name.as_str()));
-        let handed_off: BTreeSet<String> = words
-            .said(line)
-            .into_iter()
-            .filter(|s| s.negated || !n.is_within(&s.subject))
-            .flat_map(|s| s.names)
-            .collect();
-        self.made.extend(named.difference(&handed_off).cloned());
+        if !words.hands_off(line, |id| n.is_within(id)) {
+            let said = words.said(line).into_iter();
+            let denied: BTreeSet<String> =
+                said.filter(|s| s.negated).flat_map(|s| s.names).collect();
+            self.made.extend(named.difference(&denied).cloned());
+        }
         named
     }
 

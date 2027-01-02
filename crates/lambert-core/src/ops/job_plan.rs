@@ -323,7 +323,11 @@ fn render(view: &View, file: &NodeFile, settings: &JobPlanSettings) -> Result<Ve
         &mut out,
         "Out of scope",
         "- The work of the tasks listed under \"What other tasks own\".\n\
-         - Anything not listed above.",
+         - Anything not listed above.\n\n\
+         If this task turns out to need another node to supply or connect something, say so in \
+         the PR body, as a line that can go into a plan's `commits_to`: name the node by its full \
+         id or in backticks, and put code names in backticks, as in \"`demo.shell` supplies \
+         `Panel.onTap`\". A link written any other way is not seen.",
     );
     if !settings.rules.is_empty() {
         section(&mut out, "Rules", &bullets(&settings.rules));

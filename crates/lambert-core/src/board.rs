@@ -89,8 +89,8 @@ impl Default for Filters {
 /// - `merged_not_on_main`: a task whose merged work is known not to be on main
 ///   (an unknown answer raises nothing, as it usually clears by itself).
 /// - `unresolved_conflict`: a goal's children collide with no resolution.
-/// - `open_join`: a task not started is on a join with no answer, a goal was
-///   named to make a link no task is on, or too many tasks beneath a goal touch
+/// - `open_join`: a task not started is on a join with no answer, a goal is
+///   still to make a link that holds no such task, or too many tasks beneath a goal touch
 ///   one file.
 /// - `approach_changed_upstream`: an approach the node read was committed
 ///   later than the node's own.

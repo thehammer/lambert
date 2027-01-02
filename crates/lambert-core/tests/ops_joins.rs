@@ -853,6 +853,169 @@ fn a_link_whose_named_node_has_finished_is_listed_as_finished_and_raises_nothing
 }
 
 // ---------------------------------------------------------------------------
+// An unmade link does not go silent
+// ---------------------------------------------------------------------------
+
+/// The link is open and unfinished, counted, and raised on the named goal and
+/// on the root.
+#[track_caller]
+fn assert_raised_on_the_shell(rig: &Rig) {
+    let report = rig.report("demo");
+    let found = join(&report, LINK);
+    assert_eq!(found["state"], "open", "{found}");
+    assert_eq!(found["finished"], false, "{found}");
+    assert_eq!(report["counts"]["open"], 1, "{report}");
+    let shell = rig.get("demo.shell");
+    assert_eq!(held_by_joins(&shell), [LINK], "{shell}");
+    for id in ["demo.shell", "demo"] {
+        let attention = ids(&rig.get(id)["attention"]);
+        assert!(
+            attention.contains(&"open_join".to_string()),
+            "{id}: {attention:?}"
+        );
+    }
+}
+
+/// The asking task gets a job while the named goal has no tasks, and only then
+/// does the named goal get a task, which says nothing of the hook.
+#[track_caller]
+fn assert_raised_when_the_named_goal_is_planned_late(asking: N, job_state: JobState, status: &str) {
+    let mut nodes = linked();
+    nodes[2] = asking.clone();
+    nodes.pop();
+    let rig = Rig::with(
+        nodes,
+        FakeSources::new().with_job(job("job-1").state(job_state)),
+    );
+    let report = rig.report("demo");
+    assert_eq!(join(&report, LINK)["state"], "not_known_yet", "{report}");
+
+    rig.write(&asking.jobs(&["job-1"]));
+    rig.ok("lambert.list", json!({}));
+    assert_eq!(rig.get("demo.panel.view")["status"], status);
+
+    rig.write(&N::task("demo.shell.menu"));
+    let before = rig.snapshot();
+
+    assert_raised_on_the_shell(&rig);
+    assert_ready(&rig, "demo.shell.menu");
+    let view = rig.get("demo.panel.view");
+    assert_eq!(view["status"], status, "{view}");
+    assert!(view.get("open_joins").is_none(), "{view}");
+    assert_unwritten(&rig, &before);
+}
+
+#[test]
+fn a_link_left_unmade_by_a_goal_planned_after_the_asker_was_done_is_raised_on_that_goal() {
+    assert_raised_when_the_named_goal_is_planned_late(view(), JobState::Succeeded, "done");
+}
+
+#[test]
+fn a_done_asker_that_uses_the_hook_does_not_finish_a_link_the_named_goal_has_not_made() {
+    assert_raised_when_the_named_goal_is_planned_late(
+        view().uses(&["onNeedsAccess"]),
+        JobState::Succeeded,
+        "done",
+    );
+}
+
+#[test]
+fn a_link_left_unmade_while_the_asker_is_running_is_raised_on_the_named_goal() {
+    assert_raised_when_the_named_goal_is_planned_late(view(), JobState::Running, "in-progress");
+}
+
+#[test]
+fn a_running_asker_that_uses_the_hook_does_not_carry_the_link_so_the_named_goal_shows_it() {
+    assert_raised_when_the_named_goal_is_planned_late(
+        view().uses(&["onNeedsAccess"]),
+        JobState::Running,
+        "in-progress",
+    );
+}
+
+#[test]
+fn a_link_an_unstarted_task_is_held_by_is_not_shown_on_the_named_goal_as_well() {
+    let rig = Rig::new(linked());
+
+    assert_held(&rig, "demo.panel.view", LINK);
+    let shell = rig.get("demo.shell");
+    assert!(shell.get("open_joins").is_none(), "{shell}");
+}
+
+#[test]
+fn in_an_older_plan_a_link_that_holds_no_task_is_raised_on_the_named_goal() {
+    let mut nodes = linked();
+    nodes[2] = N::task("demo.panel.view").uses(&["onNeedsAccess"]);
+    let rig = Rig::new(nodes);
+
+    assert_ready(&rig, "demo.panel.view");
+    assert_ready(&rig, "demo.shell.menu");
+    assert_raised_on_the_shell(&rig);
+}
+
+#[test]
+fn a_join_of_two_makers_that_are_both_done_is_not_counted_as_open() {
+    let mut nodes = twice();
+    nodes[2] = panel().jobs(&["job-1"]);
+    nodes[6] = store().jobs(&["job-2"]);
+    let rig = Rig::with(
+        nodes,
+        FakeSources::new()
+            .with_job(job("job-1").state(JobState::Succeeded))
+            .with_job(job("job-2").state(JobState::Succeeded)),
+    );
+
+    let report = rig.full_report("demo");
+
+    assert_eq!(join(&report, TWICE)["finished"], true, "{report}");
+    assert_eq!(report["counts"]["open"], 0, "{report}");
+}
+
+#[test]
+fn a_link_whose_named_node_is_done_is_not_counted_as_open() {
+    let mut nodes = linked();
+    nodes[4] = N::task("demo.shell.menu").jobs(&["job-1"]);
+    let rig = Rig::with(
+        nodes,
+        FakeSources::new().with_job(job("job-1").state(JobState::Succeeded)),
+    );
+
+    let report = rig.full_report("demo");
+
+    assert_eq!(join(&report, LINK)["finished"], true, "{report}");
+    assert_eq!(report["counts"]["open"], 0, "{report}");
+}
+
+#[test]
+fn an_answered_link_is_finished_when_its_owner_is_done_and_not_when_the_asker_is() {
+    for (done, finished) in [("demo.panel.view", false), ("demo.shell.menu", true)] {
+        let state = |id: &str| {
+            if id == done {
+                JobState::Succeeded
+            } else {
+                JobState::Running
+            }
+        };
+        let mut nodes = linked();
+        nodes[2] = view().uses(&["onNeedsAccess"]).jobs(&["job-1"]);
+        nodes[4] = N::task("demo.shell.menu").jobs(&["job-2"]);
+        let rig = Rig::with(
+            nodes,
+            FakeSources::new()
+                .with_job(job("job-1").state(state("demo.panel.view")))
+                .with_job(job("job-2").state(state("demo.shell.menu"))),
+        );
+
+        let all = rig.settle(json!({
+            "node_id": "demo", "join": LINK, "answer": "owner", "owner": "demo.shell.menu",
+        }));
+
+        assert_eq!(join(&all, LINK)["state"], "answered", "{all}");
+        assert_eq!(join(&all, LINK)["finished"], finished, "{done} is done");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // L5-6: answering
 // ---------------------------------------------------------------------------
 

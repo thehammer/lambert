@@ -682,6 +682,20 @@ async fn each_step_prompt_describes_its_own_output_rules() {
 }
 
 #[tokio::test]
+async fn the_prompts_that_write_commitments_say_how_to_write_a_link_so_it_is_seen() {
+    let all = prompts().await;
+    for (kind, p) in &all[..2] {
+        assert_mentions(*kind, p, &["`commits_to`", "full id", "in backticks"]);
+        // One instruction, not two phrases that happen to be in the prompt.
+        assert!(
+            p.split("\n\n")
+                .any(|part| part.contains("full id") && part.contains("in backticks")),
+            "{kind:?} prompt must say in one place: a full id, or in backticks"
+        );
+    }
+}
+
+#[tokio::test]
 async fn no_prompt_names_a_host_a_home_path_a_url_or_an_address() {
     for (kind, p) in prompts().await {
         for banned in ["nostromo", "mother", "~/", "http://", "https://", "@"] {
