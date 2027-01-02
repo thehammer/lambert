@@ -14,6 +14,9 @@ use crate::gate::is_test_file;
 /// More added words than this are cut off, and the result is partial.
 const MAX_ADDED_WORDS: usize = 20_000;
 
+/// Why a file with a lone delimiter that cannot be made out is partial.
+const UNSURE_DELIMITER: &str = "whether a lone delimiter opens or closes a string is not shown";
+
 /// A Swift text with fewer words than this is no UI string.
 const UI_STRING_WORDS: usize = 3;
 
@@ -352,9 +355,10 @@ impl Reading {
         let mut generated = false;
         // The last line of the new side that had any code.
         let mut previous = String::new();
+        // Set while in a string that a lone delimiter was taken to open.
+        let mut guessed_open = false;
 
-        let lines: Vec<&str> = patch.lines().collect();
-        for (at, raw) in lines.iter().enumerate() {
+        for raw in patch.lines() {
             if raw.starts_with("@@") {
                 here.end_hunk(&new_side);
                 new_side = Lexer::new(&here.language);
@@ -363,11 +367,13 @@ impl Reading {
                 line_number = start;
                 here.start_hunk(start, context);
                 previous.clear();
+                guessed_open = false;
                 continue;
             }
             let mut chars = raw.chars();
             let mark = chars.next().unwrap_or(' ');
             let text = chars.as_str();
+            let mut guesses_open = false;
             match mark {
                 '-' => {
                     let line = old_side.line(text);
@@ -378,13 +384,17 @@ impl Reading {
                 ' ' => {
                     // A hunk may start inside a string, and then shows its
                     // closing delimiter as if it opened one.
-                    if matches!(new_side.open, Open::Nothing)
-                        && !previous.ends_with(['=', '('])
-                        && is_before_added_declaration(&here.language, &lines[at + 1..])
-                    {
+                    if matches!(new_side.open, Open::Nothing) {
                         if let Some(open) = lone_closing(&here.language, text) {
-                            new_side.open = open;
-                            old_side.open = open;
+                            let (closes, doubtful) = read_lone_delimiter(text, &previous);
+                            if closes {
+                                new_side.open = open;
+                                old_side.open = open;
+                            }
+                            guesses_open = !closes;
+                            if doubtful {
+                                here.unsure.insert(UNSURE_DELIMITER);
+                            }
                         }
                     }
                     old_side.line(text);
@@ -397,6 +407,17 @@ impl Reading {
             }
             line_number += 1;
             let line = new_side.line(text);
+            // A string guessed to open should end as it began, on a line of
+            // its own. Ending anywhere else, it was likely closing one.
+            let still_inside =
+                matches!(new_side.open, Open::Text { .. }) && line.literals.is_empty();
+            if guessed_open && !still_inside {
+                guessed_open = false;
+                if lone_closing(&here.language, text).is_none() {
+                    here.unsure.insert(UNSURE_DELIMITER);
+                }
+            }
+            guessed_open |= guesses_open;
             here.new_line(text, &line, mark == '+');
             if !line.code.trim().is_empty() {
                 previous = line.code.trim_end().to_string();
@@ -680,22 +701,20 @@ fn lone_closing(language: &str, text: &str) -> Option<Open> {
     })
 }
 
-/// Whether the next code of the hunk's new side is an added declaration. Blank
-/// lines, comments and attributes on their own are looked past.
-fn is_before_added_declaration(language: &str, rest: &[&str]) -> bool {
-    for raw in rest.iter().take_while(|l| !l.starts_with("@@")) {
-        if raw.starts_with('-') {
-            continue;
-        }
-        let code = raw.get(1..).unwrap_or_default().trim();
-        if declaration(language, code).is_some() {
-            return raw.starts_with('+');
-        }
-        if !(code.is_empty() || ["//", "#[", "@"].iter().any(|s| code.starts_with(s))) {
-            return false;
-        }
+/// Whether a lone delimiter on an unchanged line is read as closing a string,
+/// and whether that is in doubt. `previous` is the code line before it in the
+/// hunk, or empty. Where a string could start after it, a bare quote is taken
+/// to open one, which is in doubt at once after `,`, where the text of a string
+/// often ends too. Any other delimiter there is an unlikely opening.
+fn read_lone_delimiter(text: &str, previous: &str) -> (bool, bool) {
+    let may_open = previous.ends_with(['=', '(', ',', '[', '{', '&', ':', '+', '?', '|'])
+        || previous.ends_with("=>")
+        || words(previous).last() == Some("return");
+    if !may_open {
+        return (true, false);
     }
-    false
+    let bare = matches!(text.trim(), "\"" | "\"\"\"");
+    (!bare, !bare || previous.ends_with(','))
 }
 
 /// The key a `.toml` line sets, if it starts at the margin.

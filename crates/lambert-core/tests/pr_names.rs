@@ -900,6 +900,177 @@ fn a_declaration_after_the_closing_line_of_a_string_opened_above_the_hunk_is_rea
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// The names of a hunk that adds the registry type and its label function.
+fn registry_and_label() -> Vec<(String, String)> {
+    vec![
+        ("function".to_string(), "default_label".to_string()),
+        ("type".to_string(), "OfferRegistry".to_string()),
+    ]
+}
+
+/// What follows a closing delimiter when a type and a function are added after
+/// it, the function holding a quoted text.
+const ADDED_AFTER_THE_STRING: [&str; 5] = [
+    "+pub struct OfferRegistry;",
+    "+",
+    "+pub fn default_label() -> &'static str {",
+    "+    \"offers\"",
+    "+}",
+];
+
+#[test]
+fn a_lone_closing_delimiter_closes_a_string_though_unchanged_code_follows_it() {
+    let patch = "@@ -40,3 +40,8 @@\n     \"#\n }\n \n+pub struct OfferRegistry;\n+\n\
+                 +pub fn default_label() -> &'static str {\n+    \"offers\"\n+}";
+
+    let found = read(&[file(
+        "src/offers.rs",
+        FileStatus::Modified,
+        Some(patch.to_string()),
+    )]);
+
+    assert_eq!(all(&found), registry_and_label(), "{:?}", found.partial);
+    assert_eq!(found.partial, None);
+}
+
+#[test]
+fn a_lone_closing_delimiter_of_any_shape_closes_a_string_opened_above_the_hunk() {
+    let befores: &[&[&str]] = &[
+        &["     \"#,", "     )", " }"],
+        &["     \"#", " }"],
+        &["     \");", " }"],
+        &["     \"", " }"],
+        &[" and these are its last words", " \"#;", " }"],
+    ];
+    let mut wrong = Vec::new();
+    for before in befores {
+        let mut lines = before.to_vec();
+        lines.extend(ADDED_AFTER_THE_STRING);
+
+        let found = read(&[edits("src/offers.rs", &lines)]);
+
+        if all(&found) != registry_and_label() || found.partial.is_some() {
+            wrong.push((*before, all(&found), found.partial));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn an_added_line_that_declares_nothing_may_stand_between_a_closing_delimiter_and_a_type() {
+    let patches: &[(&str, &str, &str, &str)] = &[
+        (
+            "src/offers.rs",
+            " \"#;",
+            "+use crate::shelf::Shelf;",
+            "+pub struct OfferRegistry;",
+        ),
+        (
+            "src/offers.rs",
+            " \"#;",
+            "+impl Shelf {}",
+            "+pub struct OfferRegistry;",
+        ),
+        (
+            "App/Offers.swift",
+            " \"\"\"",
+            "+import Foundation",
+            "+struct OfferRegistry {}",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (path, closing, between, declared) in patches {
+        let found = read(&[edits(path, &[closing, between, declared])]);
+
+        if all(&found) != only_the_registry() || found.partial.is_some() {
+            wrong.push((*path, *between, all(&found), found.partial));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_multi_line_string_that_opens_inside_the_hunk_still_hides_its_text() {
+    let openings: &[&[&str]] = &[
+        &[" const SAMPLE: &str = r#\"", "+pub struct Ghost;", " \"#;"],
+        &[
+            " const SAMPLE: &str =",
+            "     \"",
+            "+pub struct Ghost;",
+            "     \";",
+        ],
+        &["     log(", "     \"", "+pub struct Ghost;", "     \");"],
+    ];
+    let mut wrong = Vec::new();
+    for opening in openings {
+        let mut lines = opening.to_vec();
+        lines.push("+pub struct OfferRegistry;");
+
+        let found = read(&[edits("src/offers.rs", &lines)]);
+
+        if all(&found) != only_the_registry() || found.partial.is_some() {
+            wrong.push((*opening, all(&found), found.partial));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_lone_delimiter_that_could_open_or_close_a_string_makes_the_result_partial() {
+    let mut wrong = Vec::new();
+    for before in [
+        " first, second,",
+        " the total is the sum of (",
+        " the label =",
+    ] {
+        let mut lines = vec![before, "     \"#", " }"];
+        lines.extend(ADDED_AFTER_THE_STRING);
+
+        let found = read(&[edits("src/offers.rs", &lines)]);
+
+        if found.partial.is_none() {
+            wrong.push((before, all(&found)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_bare_quote_taken_to_open_a_string_that_does_not_end_on_its_own_line_is_partial() {
+    for before in [" the total is (", " where id ="] {
+        let mut lines = vec![before, " \"", " }"];
+        lines.extend(ADDED_AFTER_THE_STRING);
+
+        let found = read(&[edits("src/offers.rs", &lines)]);
+
+        assert!(found.partial.is_some(), "{before}: {:?}", all(&found));
+    }
+}
+
+#[test]
+fn a_bare_quote_after_an_opening_bracket_opens_a_string() {
+    for before in [
+        " const LINES: &[&str] = &[",
+        "         _ =>",
+        " fn help() -> &'static str {",
+    ] {
+        let found = read(&[edits(
+            "src/offers.rs",
+            &[
+                before,
+                "     \"",
+                "+pub struct Ghost;",
+                "     \",",
+                "+pub struct OfferRegistry;",
+                "+const LABEL: &str = \"offers\";",
+            ],
+        )]);
+
+        assert_eq!(all(&found), only_the_registry(), "{before}");
+        assert_eq!(found.partial, None, "{before}");
+    }
+}
+
 #[test]
 fn a_lone_triple_quote_after_a_line_ending_in_equals_or_a_parenthesis_opens_a_string() {
     for opener in [" let sample =", "     Text("] {
@@ -993,6 +1164,7 @@ fn a_toml_key_in_a_hunk_below_the_top_with_no_table_header_in_view_is_not_a_sett
         let found = read(&[toml_at(40, after_header, lines)]);
 
         assert_eq!(all(&found), [], "{after_header:?} {lines:?}");
+        assert!(found.partial.is_some(), "{after_header:?} {lines:?}");
     }
 }
 
