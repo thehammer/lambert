@@ -21,16 +21,19 @@ crates/lambert-core/        The core library.
   src/tree.rs               Tree: navigation, Problem codes, find (closest id), effective_framer_mode
   src/gate.rs               The trivial gate: check, GateReport; at most 8 production files (test files not counted) and 200 estimated lines
   src/conflicts.rs          The conflict graph: file, interface, one level down, semantic, resolved-when
+  src/joins.rs              find, busy_files: the joins of a whole plan (made twice, link, same thing) and the files too many tasks touch, pure
+  src/joins/statements.rs   The word rules that read "X supplies `y`" out of a commits_to line
   src/resolve.rs            plan: the edits of a resolution (reorder, merge, resolution node, accept, record semantic), pure
   src/sources.rs            LinkSources (the host boundary), JobFacts, DocPrint, PrFacts
   src/links.rs              link_all: derived job/PR links per node with linked_via
   src/status.rs             compute: task/goal status, progress, first-try, activity; sync_plan; Reason, FrameRunView
   src/render.rs             row_json, node_json, list_json: the board's JSON shapes over computed inputs
   src/runs.rs               RunRecord, RunStore: frame-run records, one JSON file per run; latest, overlap, fail_leftovers
-  src/board.rs              attention (the ten Reasons), Filters/Depth/matches, order (the board's urgency order)
+  src/board.rs              attention (the twelve Reasons), Filters/Depth/matches, order (the board's urgency order)
   src/ops/mod.rs            ToolError, OpContext, NAMES, is_write, is_async, target, call (dispatch, one marked block per family)
   src/ops/job_plan.rs       lambert.job_plan: writes and links the job plan for a ready task
-  src/ops/descriptors.rs    descriptors(): the 15 tool input schemas
+  src/ops/joins.rs          lambert.joins (the report) and lambert.join_settle (stores an answer); the limit on extra tasks
+  src/ops/descriptors.rs    descriptors(): the 17 tool input schemas
   src/clock.rs              Clock, SystemClock, FixedClock, Chicago date helpers
   src/config.rs             LambertSettings: what the host fills from its config
   tests/files.rs            The file-layer rules as tests, over synthetic fixtures
@@ -41,6 +44,7 @@ crates/lambert-core/        The core library.
   tests/render.rs           The row, node-answer and list-envelope shapes as tests
   tests/ops_core.rs         The operation-core rules as tests: descriptors, write classification, argument checks, pending answers
   tests/ops_job_plan.rs     The job-plan text, refusal, regeneration and linking rules as tests
+  tests/joins.rs, tests/ops_joins.rs  The join rules as tests: what is a join; reporting, answering, holding and reopening
   tests/runs.rs             The run-store rules as tests
   tests/board.rs            The attention, filter and ordering rules as tests
   tests/engine.rs           The read-view, status write-back and write-flow rules as tests

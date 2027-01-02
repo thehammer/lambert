@@ -15,7 +15,44 @@ pull requests and plan documents), and routes each `lambert.*` tool call to
 `ops::call`. Before calling, the host guards writes with `ops::is_write`.
 `ops::descriptors()` gives the tool names, descriptions and input schemas.
 
-There are 15 tools. The last, `lambert.job_plan`, writes the job plan file for a ready task (under `.claude/plans`, from the tree and the host's `job_plan` settings) and links it to the node; it does not start a job, and it will not overwrite a hand-edited plan unless asked.
+There are 17 tools. One of them, `lambert.job_plan`, writes the job plan file for a ready task (under `.claude/plans`, from the tree and the host's `job_plan` settings) and links it to the node; it does not start a job, and it will not overwrite a hand-edited plan unless asked.
+
+## Joins
+
+A **join** is a place where one task relies on another. `lambert.joins` reads a whole plan, at any depth, and lists the joins nobody has settled:
+
+- **made twice**: two tasks make the same name in the same language, in different files.
+- **link**: a node says that another one supplies or connects something, and no task of that other node does. A task does when it lists the name under `creates` or `changes`, or writes it as code in its own `commits_to` or `done_when`; listing it under `uses` only says that it needs it. A line that leaves the work to another node ("goal panel connects `onTap`") makes none of the names in it, however that node is written. When two goals each name the other, each of them needs such a task.
+- **same thing**: names in two languages that an answer said are one thing.
+
+Links are read from `commits_to` lines such as "Rows call `Panel.onTap`, which `demo.shell` supplies". Name the other node by its full id, or by its last part; a last part that is one plain word (`shell`) needs backticks, as it may be just a word. Keep the name of the thing in the same clause as the verb. A sentence that doesn't read this way is skipped, not guessed at.
+
+It also lists **busy files**, which five or more unfinished tasks touch (test files don't count), with a proposed order for those tasks. The tool is read-only: like any other read, it may only bring a stored `status` up to date.
+
+`lambert.join_settle` stores the answer, in the optional `joins` list of the lowest goal above all the sides:
+
+| `answer` | Needs | Meaning |
+|---|---|---|
+| `owner` | `owner` | That task makes it, or makes the link. It can't be abandoned or superseded. |
+| `first` | `first` | That task makes it; the others that aren't done come after it. |
+| `separate` | `reason` | Two different things that share a name. |
+| `same_thing` | `names`, `tasks` | Names in two languages are one thing. It may make a join that no check found. Refused when all the tasks are in one language. |
+| `order` | | Put a busy file's tasks in the proposed order. |
+| `side_by_side` | `reason` | A busy file's tasks may run together. |
+
+Any answer may also carry a `contract` (a path in the repository) and a `proof`. Every listed join comes with a `settle` call; for a join that is also a conflict between siblings, that call is `lambert.resolve`.
+
+Only the unstarted tasks on an open join are held: those that have one of its names in their `interfaces` or `commits_to`. A mention in a brief holds nobody. The rest of the plan carries on, and a task that has started is left alone. A held task is shown as `blocked` with its `open_joins`, and gets no job plan, but the hold is never written to a file: the stored `status` stays what it would be without joins. An open link with no unstarted task to hold is shown in the `open_joins` of the goal that is to make it, so it stays visible after the tasks that asked for it have started.
+
+Some joins are listed and hold nothing:
+
+- every join of an older plan, in which no task uses `interfaces.creates`;
+- a join marked `finished`: every task on it is done, or, for a link, every node still to make it is (that the tasks asking for it are done does not finish it). `counts.open` leaves these out;
+- a busy file.
+
+An answered join opens again when a side's approach changes or a new side appears. An answer belongs to one join key, so a link whose names change is a new join.
+
+If a join needs a task of its own, create it with `for_join` set to the join's key. A plan may have one such task for every 20 tasks, and always one.
 
 ## Backfill
 

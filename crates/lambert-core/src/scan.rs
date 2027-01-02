@@ -14,7 +14,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use serde::Serialize;
@@ -42,6 +42,8 @@ pub struct NodeFile {
     pub location: Location,
     /// Whether any body line reads as an unanswered question.
     pub body_has_open_question: bool,
+    /// What follows the front matter: the brief.
+    pub body: Arc<str>,
 }
 
 /// Why a covered file is not a node.
@@ -90,6 +92,7 @@ enum Parsed {
         node: Box<Node>,
         sha256: String,
         open_question: bool,
+        body: Arc<str>,
     },
     Bad {
         reason: UnregisteredReason,
@@ -203,12 +206,14 @@ impl Repository {
                     node,
                     sha256,
                     open_question,
+                    body,
                 } => snapshot.files.push(NodeFile {
                     path,
                     node: *node,
                     sha256,
                     location,
                     body_has_open_question: open_question,
+                    body,
                 }),
                 Parsed::Bad {
                     reason,
@@ -307,6 +312,7 @@ fn parse_file(bytes: &[u8]) -> Parsed {
                 node: Box::new(node),
                 sha256: sha256_hex(bytes),
                 open_question: has_open_question(&body),
+                body: body.into(),
             }
         }
         Err(problems) => {

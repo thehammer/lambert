@@ -19,8 +19,9 @@ use super::{link, target, OpContext, ToolError};
 use crate::config::JobPlanSettings;
 use crate::conflicts::touched;
 use crate::engine::{set_updated_today, Engine, View};
+use crate::joins::{Join, JoinKind, JoinState, OpenJoin};
 use crate::scan::NodeFile;
-use crate::schema::{BlockedReason, Grain, Node, Status};
+use crate::schema::{BlockedReason, Grain, JoinAnswer, JoinAnswerKind, Node, Status};
 use crate::sources::LinkSources;
 use crate::write::{sha256_hex, Changeset, FileOp};
 
@@ -105,8 +106,11 @@ fn ready_task<'a>(view: &'a View, node_id: &str) -> Result<&'a NodeFile, ToolErr
         return Ok(file);
     }
     let blocked_on = computed.map(|c| c.blocked_on.clone()).unwrap_or_default();
+    let open_joins = computed
+        .map(|c| c.open_joins.as_slice())
+        .unwrap_or_default();
     let shown = serde_json::to_value(status).expect("a status serializes");
-    let reason = not_ready_reason(view, &file.node, status, &blocked_on);
+    let reason = not_ready_reason(view, &file.node, status, &blocked_on, open_joins);
     Err(ToolError::new(
         "not_ready",
         format!(
@@ -119,8 +123,15 @@ fn ready_task<'a>(view: &'a View, node_id: &str) -> Result<&'a NodeFile, ToolErr
     .with("reason", reason))
 }
 
-/// The operator's question, or else what the node waits on.
-fn not_ready_reason(view: &View, node: &Node, status: Status, blocked_on: &[String]) -> String {
+/// The operator's question, or else what the node waits on, the open joins it
+/// is on last.
+fn not_ready_reason(
+    view: &View,
+    node: &Node,
+    status: Status,
+    blocked_on: &[String],
+    open_joins: &[OpenJoin],
+) -> String {
     // A question left on a node that has moved on is not why it is not ready.
     match node
         .blocked_reason
@@ -131,7 +142,7 @@ fn not_ready_reason(view: &View, node: &Node, status: Status, blocked_on: &[Stri
         Some(BlockedReason::Question(q)) => return q.what.clone(),
         None => {}
     }
-    let waits: Vec<String> = blocked_on
+    let mut waits: Vec<String> = blocked_on
         .iter()
         .map(|entry| {
             if entry == "operator" {
@@ -147,6 +158,11 @@ fn not_ready_reason(view: &View, node: &Node, status: Status, blocked_on: &[Stri
             }
         })
         .collect();
+    waits.extend(
+        open_joins
+            .iter()
+            .map(|j| format!("waiting for an answer to a join: {} ({})", j.line, j.key)),
+    );
     if !waits.is_empty() {
         return waits.join("; ");
     }
@@ -307,7 +323,11 @@ fn render(view: &View, file: &NodeFile, settings: &JobPlanSettings) -> Result<Ve
         &mut out,
         "Out of scope",
         "- The work of the tasks listed under \"What other tasks own\".\n\
-         - Anything not listed above.",
+         - Anything not listed above.\n\n\
+         If this task turns out to need another node to supply or connect something, say so in \
+         the PR body, as a line that can go into a plan's `commits_to`: name the node by its full \
+         id or in backticks, and put code names in backticks, as in \"`demo.shell` supplies \
+         `Panel.onTap`\". A link written any other way is not seen.",
     );
     if !settings.rules.is_empty() {
         section(&mut out, "Rules", &bullets(&settings.rules));
@@ -347,7 +367,63 @@ fn decisions(view: &View, node: &Node) -> String {
         })
         .collect();
     parts.extend(decision(&format!("### This task ({})", node.node_id), node));
+    parts.extend(answered_joins(view, node));
     parts.join("\n\n")
+}
+
+/// The answers to the joins `node` is a side of or was named the owner of. Its
+/// own plan may say nothing about them yet.
+fn answered_joins(view: &View, node: &Node) -> Vec<String> {
+    let id = &node.node_id;
+    view.computed()
+        .joins()
+        .iter()
+        .filter(|j| j.state == JoinState::Answered)
+        .filter_map(|j| j.answer.as_ref().map(|answer| (j, answer)))
+        .filter(|(j, answer)| j.sides.contains(id) || answer.owner.as_ref() == Some(id))
+        .map(|(j, answer)| join_decision(j, answer))
+        .collect()
+}
+
+fn join_decision(join: &Join, answer: &JoinAnswer) -> String {
+    let names: Vec<String> = join.names.iter().map(|n| format!("`{n}`")).collect();
+    let owner = answer.owner.as_deref().unwrap_or_default();
+    let decided = match answer.answer {
+        JoinAnswerKind::Owner if join.kind == JoinKind::Link => {
+            format!("{owner} connects it. No other task does.")
+        }
+        JoinAnswerKind::Owner => format!("{owner} makes it. Every other task uses that one."),
+        JoinAnswerKind::First => {
+            let first = answer.first.as_deref().unwrap_or_default();
+            let others: Vec<&str> = join
+                .sides
+                .iter()
+                .map(String::as_str)
+                .filter(|s| *s != first)
+                .collect();
+            format!("{first} goes first; {} build on it.", others.join(", "))
+        }
+        JoinAnswerKind::Separate => {
+            format!("These are different things in {}.", join.sides.join(", "))
+        }
+        JoinAnswerKind::SameThing => {
+            format!("This is one thing in {}.", join.sides.join(", "))
+        }
+        JoinAnswerKind::Order | JoinAnswerKind::SideBySide => String::new(),
+    };
+    let mut lines = vec![decided];
+    let extras = [
+        ("Reason", &answer.reason),
+        ("Both sides test against", &answer.contract),
+        ("Proof", &answer.proof),
+    ];
+    for (label, text) in extras {
+        lines.extend(text.as_ref().map(|t| format!("{label}: {t}")));
+    }
+    for s in &join.statements {
+        lines.push(format!("{} says: {}", s.node_id, s.text));
+    }
+    format!("### Join: {}\n\n{}", names.join(", "), bullets(&lines))
 }
 
 fn decision(heading: &str, node: &Node) -> Option<String> {

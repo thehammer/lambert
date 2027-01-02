@@ -151,6 +151,15 @@ const CONFLICTS: &[(&str, ConflictKind)] = &[
     ("semantic", ConflictKind::Semantic),
 ];
 
+const JOIN_ANSWERS: &[(&str, JoinAnswerKind)] = &[
+    ("owner", JoinAnswerKind::Owner),
+    ("first", JoinAnswerKind::First),
+    ("separate", JoinAnswerKind::Separate),
+    ("same_thing", JoinAnswerKind::SameThing),
+    ("order", JoinAnswerKind::Order),
+    ("side_by_side", JoinAnswerKind::SideBySide),
+];
+
 /// Validate front matter YAML (the text between the fences) into a [`Node`].
 /// On failure returns every problem found.
 pub fn parse(yaml: &str) -> Result<Node, Vec<FieldProblem>> {
@@ -436,6 +445,8 @@ impl Checker {
 
         let conflicts_with = self.ids(m, "conflicts_with", "conflicts_with");
         let resolution = self.resolutions(m);
+        let joins = self.joins(m);
+        let for_join = self.opt_string(m, "for_join", "for_join");
         let framer_mode =
             present(m, "framer_mode").and_then(|v| self.enum_value(v, "framer_mode", FRAMER_MODES));
         let lineage = present(m, "lineage").and_then(|v| self.lineage(v));
@@ -485,6 +496,8 @@ impl Checker {
             done_when,
             conflicts_with,
             resolution,
+            joins,
+            for_join,
             framer_mode,
             lineage,
             superseded_by,
@@ -671,6 +684,68 @@ impl Checker {
             Some(_) => self.invalid("resolution", "must be a list"),
         }
         out
+    }
+
+    fn joins(&mut self, m: &Mapping) -> Vec<JoinAnswer> {
+        let mut out = Vec::new();
+        for (path, j) in self.mappings(m, "joins", "joins") {
+            let answer = self.req_enum_at(j, "answer", &path, JOIN_ANSWERS);
+            let at = self.req_stamp(j, "at", &format!("{path}.at"));
+            let sides = self
+                .mappings(j, "sides", &format!("{path}.sides"))
+                .into_iter()
+                .map(|(path, s)| JoinSide {
+                    node_id: self.req_string(s, "node_id", &format!("{path}.node_id"), true),
+                    hash: self.req_string(s, "hash", &format!("{path}.hash"), true),
+                })
+                .collect();
+            let key = self.req_string(j, "key", &format!("{path}.key"), true);
+            let by = self.req_string(j, "by", &format!("{path}.by"), true);
+            let names = self.strings(j, "names", &format!("{path}.names"));
+            let mut text = |key: &str| self.opt_string(j, key, &format!("{path}.{key}"));
+            let (owner, first) = (text("owner"), text("first"));
+            let (reason, contract, proof) = (text("reason"), text("contract"), text("proof"));
+            if let (Some(answer), Some(at)) = (answer, at) {
+                out.push(JoinAnswer {
+                    key,
+                    answer,
+                    by,
+                    at,
+                    names,
+                    sides,
+                    owner,
+                    first,
+                    reason,
+                    contract,
+                    proof,
+                });
+            }
+        }
+        out
+    }
+
+    /// The mappings in the list at `key`, each with its dotted path.
+    fn mappings<'a>(
+        &mut self,
+        m: &'a Mapping,
+        key: &str,
+        path: &str,
+    ) -> Vec<(String, &'a Mapping)> {
+        match present(m, key) {
+            None => Vec::new(),
+            Some(Value::Sequence(items)) => items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    let path = format!("{path}[{i}]");
+                    self.mapping(item, &path).map(|item| (path, item))
+                })
+                .collect(),
+            Some(_) => {
+                self.invalid(path, "must be a list");
+                Vec::new()
+            }
+        }
     }
 
     fn req_enum_at<T: Copy>(

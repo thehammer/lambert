@@ -122,6 +122,56 @@ pub fn unresolved_with(tree: &Tree, id: &str) -> Vec<String> {
     others.into_iter().collect()
 }
 
+/// What resolves an [`InterfaceClash`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClashResolved {
+    /// A recorded resolution, or an order between the two nodes themselves.
+    Decided,
+    /// Only that one of the goals above them comes after the other.
+    GoalOrder,
+}
+
+/// The interface conflict [`conflicts`] reports for one pair of nodes.
+#[derive(Debug, Clone)]
+pub(crate) struct InterfaceClash {
+    /// The goal whose children are in conflict.
+    pub goal_id: String,
+    pub between: [String; 2],
+    pub resolved: Option<ClashResolved>,
+}
+
+/// The interface conflict between `x` and `y`, which share a name, that
+/// [`conflicts`] reports: they are siblings, or one level below two siblings.
+pub(crate) fn interface_clash(tree: &Tree, x: &Node, y: &Node) -> Option<InterfaceClash> {
+    let parent = |n: &Node| tree.parent(&n.node_id).map(|f| &f.node);
+    // A goal is compared one level down by its children, never by itself.
+    let itself = |n: &'_ Node| n.grain == Grain::Task;
+    let pairs = [
+        (Some(x), Some(y)),
+        (parent(x), Some(y).filter(|n| itself(n))),
+        (Some(x).filter(|n| itself(n)), parent(y)),
+        (parent(x), parent(y)),
+    ];
+    let (a, b) = pairs.into_iter().find_map(|(a, b)| {
+        let (a, b) = (a?, b?);
+        let siblings = a.parent_id.is_some() && a.parent_id == b.parent_id;
+        (siblings && a.node_id != b.node_id).then_some((a, b))
+    })?;
+    let recorded = |a, b| recorded_resolution(tree, a, b, ConflictKind::Interface).is_some();
+    let resolved = if recorded(a, b) || recorded(x, y) || ordered_first(tree, x, y).is_some() {
+        Some(ClashResolved::Decided)
+    } else {
+        ordered_first(tree, a, b).map(|_| ClashResolved::GoalOrder)
+    };
+    let mut between = [a.node_id.clone(), b.node_id.clone()];
+    between.sort();
+    Some(InterfaceClash {
+        goal_id: a.parent_id.clone()?,
+        between,
+        resolved,
+    })
+}
+
 fn kind_rank(kind: ConflictKind) -> u8 {
     match kind {
         ConflictKind::File => 0,
@@ -316,7 +366,7 @@ fn counts(tree: &Tree, r: &Resolution, a: &Node, b: &Node, kind: ConflictKind) -
 
 /// The node that runs first when `a` and `b` are ordered by `after`
 /// (transitively, in one direction only).
-fn ordered_first(tree: &Tree, a: &Node, b: &Node) -> Option<String> {
+pub(crate) fn ordered_first(tree: &Tree, a: &Node, b: &Node) -> Option<String> {
     match (
         comes_after(tree, a, &b.node_id),
         comes_after(tree, b, &a.node_id),

@@ -1,4 +1,4 @@
-//! The tool-operation core rules (L5c), stated as tests: the 15 descriptors,
+//! The tool-operation core rules (L5c), stated as tests: the 17 descriptors,
 //! the write and async classification, argument checking, the pending-slice
 //! answers, target lookup and the marker layout of `src/ops/mod.rs`.
 
@@ -76,13 +76,15 @@ impl Rig {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_descriptors_list_the_fifteen_tools_in_the_published_order() {
+fn the_descriptors_list_the_seventeen_tools_in_the_published_order() {
     let names: Vec<&str> = descriptors().iter().map(|d| d.name).collect();
     assert_eq!(names, NAMES.to_vec());
-    assert_eq!(names.len(), 15);
+    assert_eq!(names.len(), 17);
     assert_eq!(names[0], "lambert.list");
     assert_eq!(names[13], "lambert.summarize_lineage");
     assert_eq!(names[14], "lambert.job_plan");
+    assert_eq!(names[15], "lambert.joins");
+    assert_eq!(names[16], "lambert.join_settle");
 }
 
 #[test]
@@ -116,6 +118,8 @@ fn descriptors_require_the_keys_that_name_their_target() {
         "lambert.lineage",
         "lambert.frame",
         "lambert.job_plan",
+        "lambert.joins",
+        "lambert.join_settle",
     ] {
         assert!(required(name).contains(&"node_id".to_string()), "{name}");
     }
@@ -136,6 +140,7 @@ fn the_mutating_tools_are_writes() {
         "lambert.resolve",
         "lambert.frame",
         "lambert.job_plan",
+        "lambert.join_settle",
     ] {
         assert!(is_write(name, &json!({})), "{name}");
     }
@@ -158,6 +163,7 @@ fn the_reading_tools_are_not_writes() {
         "lambert.lineage",
         "lambert.session_log",
         "lambert.summarize_lineage",
+        "lambert.joins",
     ] {
         assert!(!is_write(name, &json!({})), "{name}");
     }
