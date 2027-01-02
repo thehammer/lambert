@@ -14,6 +14,7 @@ use std::fs;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
+use super::joins::check_extra_task;
 use super::{refused_after, target, OpContext, ToolError};
 use crate::approach::{self, ReadOptions};
 use crate::clock::rfc3339_central;
@@ -31,7 +32,7 @@ use crate::validate::{is_kebab, is_node_id, split, Split};
 use crate::write::{Changeset, FileOp, KeyEdit};
 
 /// The fields an update may change, besides `node_id`, `reason` and `force`.
-const FIELDS: [&str; 12] = [
+const FIELDS: [&str; 13] = [
     "title",
     "grain",
     "status",
@@ -44,16 +45,18 @@ const FIELDS: [&str; 12] = [
     "superseded_by",
     "priority",
     "tags",
+    "for_join",
 ];
 
 /// Fields that exist but are not changed here, with where to go instead.
-const REFUSED: [(&str, &str); 6] = [
+const REFUSED: [(&str, &str); 7] = [
     ("parent_id", "a node never moves"),
     ("mother_jobs", "links go through lambert.node_link"),
     ("prs", "links go through lambert.node_link"),
     ("plan_docs", "links go through lambert.node_link"),
     ("conflicts_with", "conflicts go through lambert.resolve"),
     ("resolution", "conflicts go through lambert.resolve"),
+    ("joins", "joins go through lambert.join_settle"),
 ];
 
 /// How many of the node's latest tool writes the answer shows.
@@ -132,6 +135,7 @@ pub(super) fn plan_update(
     plan.approach(now)?;
     plan.block()?;
     plan.grain()?;
+    plan.for_join()?;
     plan.gate_new_approach()?;
     plan.status()?;
     plan.superseded_by()?;
@@ -513,6 +517,32 @@ impl<'a> Plan<'a> {
         let line = format!("grain: {} → {name}", grain_name(self.node.grain));
         self.set("grain", YamlOut::str(name), line);
         self.node.grain = grain;
+        Ok(())
+    }
+
+    // -- for_join -----------------------------------------------------------
+
+    fn for_join(&mut self) -> Result<(), ToolError> {
+        let Some(v) = self.args.get("for_join") else {
+            return Ok(());
+        };
+        let new = match v {
+            Value::Null => None,
+            v => Some(one_line(v, "for_join")?),
+        };
+        if new == self.node.for_join {
+            return Ok(());
+        }
+        match &new {
+            Some(join) => {
+                let tree = self.view.tree();
+                let root = tree.root_of(self.id()).map(|r| r.node.node_id.as_str());
+                check_extra_task(tree, root.unwrap_or_default(), self.id(), self.node.grain)?;
+                self.set("for_join", YamlOut::str(join), format!("for_join: {join}"));
+            }
+            None => self.remove("for_join", "for_join cleared".to_string()),
+        }
+        self.node.for_join = new;
         Ok(())
     }
 

@@ -416,6 +416,41 @@ fn operator_question_is_null_when_nothing_waits() {
     }
 }
 
+// open_joins
+
+#[test]
+fn open_joins_appear_on_rows_and_node_answers_only_when_there_are_some() {
+    let creating = |id: &str| {
+        let (id, text) = task(id, "ready", "");
+        let text = text.replace(
+            "    changes: []\n",
+            "    creates: [PanelState]\n    changes: []\n",
+        );
+        (id, text)
+    };
+    let e = env(vec![
+        goal("cx.g", "ready", ""),
+        creating("cx.g.a"),
+        task("cx.g.other", "ready", ""),
+        goal("cx.h", "ready", ""),
+        goal("cx.h.i", "ready", ""),
+        creating("cx.h.i.b"),
+    ]);
+    let held = &e.computed.node("cx.g.a").unwrap().open_joins;
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].key, "made_twice:rust:PanelState");
+    let expected = json!([{ "key": held[0].key, "line": held[0].line }]);
+
+    assert_eq!(row(&e, "cx.g.a")["open_joins"], expected);
+    assert_eq!(
+        node_json(input(&e, "cx.g.a", &e.none))["open_joins"],
+        expected
+    );
+    assert!(row(&e, "cx.g.other").get("open_joins").is_none());
+    let other = node_json(input(&e, "cx.g.other", &e.none));
+    assert!(other.get("open_joins").is_none(), "{other}");
+}
+
 // ---------------------------------------------------------------------------
 // L4d-2: children and ancestors
 // ---------------------------------------------------------------------------

@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::conflicts::{shared_names, unresolved_with};
+use crate::joins::{self, BusyFile, Join, JoinKind, OpenJoin, Work};
 use crate::links::{LinkedJob, LinkedPr, LinkedVia, Links};
 use crate::schema::{Grain, Node, Status};
 use crate::sources::{JobState, Landed, PrStatus};
@@ -54,6 +55,8 @@ pub enum Reason {
     /// A task's pull request was merged somewhere other than main.
     MergedNotOnMain,
     UnresolvedConflict,
+    /// A join with no answer yet, or a busy file with a proposed order.
+    OpenJoin,
     ApproachChangedUpstream,
     Stale,
     StatusDrift,
@@ -113,6 +116,11 @@ pub struct NodeComputed {
     pub blocked_on: Vec<String>,
     /// Tasks only: the work awaited by a goal above that holds it.
     pub held_by: Vec<HeldBy>,
+    /// Tasks not started: the open joins that keep it from being ready. These
+    /// are not in `blocked_on`, as no other node has to finish first. Goals:
+    /// the open links it was named to make and has no task on, and the busy
+    /// files among its tasks; they hold nothing.
+    pub open_joins: Vec<OpenJoin>,
     /// Tasks ready or in progress only: the unfinished entries, awaited by a
     /// goal above, that it is ahead of.
     pub ahead_of: Vec<String>,
@@ -136,6 +144,10 @@ pub struct NodeComputed {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Computed {
     nodes: HashMap<String, NodeComputed>,
+    #[serde(skip)]
+    joins: Vec<Join>,
+    #[serde(skip)]
+    busy_files: Vec<BusyFile>,
 }
 
 impl Computed {
@@ -145,6 +157,16 @@ impl Computed {
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &NodeComputed)> {
         self.nodes.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// Every join of every plan, sorted by key.
+    pub fn joins(&self) -> &[Join] {
+        &self.joins
+    }
+
+    /// The files many unfinished tasks touch, sorted by key.
+    pub fn busy_files(&self) -> &[BusyFile] {
+        &self.busy_files
     }
 }
 
@@ -176,7 +198,7 @@ pub struct SyncPlan {
 ///   done → `blocked` on those entries; work awaited by a goal above that shares
 ///   a name with it, or is not planned → `blocked` on that work; an unresolved
 ///   conflict → `blocked` on the other sides; a loop through what it needs →
-///   `blocked`; else `ready`.
+///   `blocked`; a side of an open join → `blocked`; else `ready`.
 /// - **A goal with children**: declared `abandoned`, or declared `blocked` on
 ///   `operator` or a `question:`, wins. Otherwise its children roll up: all
 ///   done or abandoned with one done → `done`; any in progress or done →
@@ -186,13 +208,15 @@ pub struct SyncPlan {
 ///   activity only.
 pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>) -> Computed {
     let ids = unique_ids(tree);
-    let mut statuses = Statuses::of(tree, links, &ids, false);
+    let joins = joins::find(tree);
+    let on_joins = open_by_task(&joins, tree);
+    let mut statuses = Statuses::of(tree, links, &ids, &on_joins, false);
     // A second pass reads every unknown answer as yes. Whatever differs does
     // so only because of an unknown.
-    let if_landed =
-        (!statuses.unlanded.is_empty()).then(|| Statuses::of(tree, links, &ids, true).memo);
+    let if_landed = (!statuses.unlanded.is_empty())
+        .then(|| Statuses::of(tree, links, &ids, &on_joins, true).memo);
 
-    let nodes = ids
+    let mut nodes: HashMap<String, NodeComputed> = ids
         .iter()
         .map(|id| {
             let mut computed = node_computed(tree, links, runs, &statuses.memo, id);
@@ -205,10 +229,92 @@ pub fn compute(tree: &Tree, links: &Links, runs: &HashMap<String, FrameRunView>)
                 .as_ref()
                 .map(|memo| memo[*id].0)
                 .filter(|s| *s != computed.status);
+            if latest_job(links, id).is_none() && computed.status != Status::Abandoned {
+                computed.open_joins = on_joins.get(*id).cloned().unwrap_or_default();
+            }
             (id.to_string(), computed)
         })
         .collect();
-    Computed { nodes }
+
+    let busy_files = joins::busy_files(tree, |id| match statuses.memo.get(id) {
+        Some((Status::Done | Status::Abandoned, _)) => Work::Finished,
+        _ if latest_job(links, id).is_some() => Work::Started,
+        _ => Work::Waiting,
+    });
+    for (id, line) in lines_on_goals(&joins, &busy_files, tree) {
+        if let Some(c) = nodes.get_mut(id) {
+            if !c.open_joins.contains(&line) {
+                c.open_joins.push(line);
+            }
+        }
+    }
+    Computed {
+        nodes,
+        joins,
+        busy_files,
+    }
+}
+
+/// The open joins each task is a side of, by task id.
+fn open_by_task<'a>(joins: &'a [Join], tree: &Tree) -> HashMap<&'a str, Vec<OpenJoin>> {
+    let mut out: HashMap<&str, Vec<OpenJoin>> = HashMap::new();
+    for join in joins {
+        for id in join
+            .sides
+            .iter()
+            .filter(|id| join.holds(id) && is_task(tree, id))
+        {
+            out.entry(id).or_default().push(OpenJoin {
+                key: join.key.clone(),
+                line: join.line.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn is_task(tree: &Tree, id: &str) -> bool {
+    tree.node(id).is_some_and(|f| f.node.grain == Grain::Task)
+}
+
+/// What is shown on a goal because no task carries it: an open link with no
+/// task on it, on the goals named to make it, and the proposed order of a busy
+/// file. For a named task it is the goal above: a task shows only what holds it.
+fn lines_on_goals<'a>(
+    joins: &'a [Join],
+    busy_files: &'a [BusyFile],
+    tree: &'a Tree,
+) -> Vec<(&'a str, OpenJoin)> {
+    let links = joins
+        .iter()
+        .filter(|j| {
+            j.kind == JoinKind::Link
+                && j.state.is_open()
+                && !j.sides.iter().any(|s| is_task(tree, s))
+        })
+        .flat_map(|j| j.named.iter().map(move |id| (id, &j.key, &j.line)))
+        .filter_map(|(id, key, line)| {
+            let goal = if is_task(tree, id) {
+                &tree.parent(id)?.node.node_id
+            } else {
+                id
+            };
+            Some((goal, key, line))
+        });
+    let busy = busy_files
+        .iter()
+        .filter(|b| b.state.is_open())
+        .map(|b| (&b.goal_id, &b.key, &b.line));
+    links
+        .chain(busy)
+        .map(|(id, key, line)| {
+            let line = OpenJoin {
+                key: key.clone(),
+                line: line.clone(),
+            };
+            (id.as_str(), line)
+        })
+        .collect()
 }
 
 /// Everything [`compute`] derives for one node, from the finished status memo.
@@ -234,6 +340,7 @@ fn node_computed(
         status,
         blocked_on,
         held_by: Vec::new(),
+        open_joins: Vec::new(),
         ahead_of: Vec::new(),
         progress: framed.then(|| Progress {
             done: tasks_with(Status::Done),
@@ -351,6 +458,8 @@ struct Waits {
 struct Statuses<'a> {
     tree: &'a Tree,
     links: &'a Links,
+    /// The open joins each task is on.
+    on_joins: &'a HashMap<&'a str, Vec<OpenJoin>>,
     memo: Memo,
     /// The waits of each task that has been computed and has any.
     waits: HashMap<String, Waits>,
@@ -364,10 +473,17 @@ struct Statuses<'a> {
 
 impl<'a> Statuses<'a> {
     /// The status of every node in `ids`.
-    fn of(tree: &'a Tree, links: &'a Links, ids: &[&str], assume_landed: bool) -> Self {
+    fn of(
+        tree: &'a Tree,
+        links: &'a Links,
+        ids: &[&str],
+        on_joins: &'a HashMap<&'a str, Vec<OpenJoin>>,
+        assume_landed: bool,
+    ) -> Self {
         let mut statuses = Statuses {
             tree,
             links,
+            on_joins,
             memo: HashMap::new(),
             waits: HashMap::new(),
             unlanded: HashMap::new(),
@@ -455,6 +571,9 @@ impl<'a> Statuses<'a> {
             .any(|n| self.tree.leads_to(n, &itself))
         {
             return (Status::Blocked, awaited);
+        }
+        if self.on_joins.contains_key(id) {
+            return (Status::Blocked, Vec::new());
         }
         self.waits.entry(id.to_string()).or_default().ahead_of = awaited;
         (Status::Ready, Vec::new())

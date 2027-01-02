@@ -15,6 +15,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::joins::check_extra_task;
 use super::read::answer;
 use super::{refused_after, target, OpContext, ToolError};
 use crate::approach::{self, ApproachArg, ReadOptions};
@@ -36,13 +37,14 @@ use crate::write::{sha256_hex, Changeset, FileOp};
 const ROOT_DIRS: [&str; 2] = ["docs/prds", ".claude/prds"];
 
 /// Arguments only the child form takes.
-const CHILD_KEYS: [&str; 6] = [
+const CHILD_KEYS: [&str; 7] = [
     "parent_id",
     "node_id",
     "grain",
     "body",
     "approach",
     "done_when",
+    "for_join",
 ];
 /// Arguments only the root form takes.
 const ROOT_KEYS: [&str; 4] = ["path", "status", "priority", "tags"];
@@ -95,6 +97,7 @@ struct Child {
     approach: Option<ApproachArg>,
     done_when: Option<String>,
     after: Vec<String>,
+    for_join: Option<String>,
     shared: Shared,
 }
 
@@ -170,6 +173,10 @@ impl Child {
             approach: args.get("approach").map(parse_approach).transpose()?,
             done_when: text(args, "done_when"),
             after,
+            for_join: args
+                .get("for_join")
+                .map(|_| one_line(args, "for_join", "`for_join` must be a join's key"))
+                .transpose()?,
             shared,
         })
     }
@@ -334,6 +341,9 @@ fn plan_child(
             return Err(refused_after(id));
         }
     }
+    if c.for_join.is_some() {
+        check_extra_task(tree, &root_id, &c.node_id, c.grain)?;
+    }
 
     let today = today_central(now);
     let body = match &c.body {
@@ -354,6 +364,7 @@ fn plan_child(
             a.into_approach(read, committed_at)
         }),
         done_when: c.done_when.clone(),
+        for_join: c.for_join.clone(),
         framer_mode: c.shared.framer_mode,
         ..blank_node(
             c.node_id.clone(),
@@ -473,6 +484,8 @@ fn blank_node(
         done_when: None,
         conflicts_with: Vec::new(),
         resolution: Vec::new(),
+        joins: Vec::new(),
+        for_join: None,
         framer_mode: None,
         lineage: None,
         superseded_by: None,
@@ -497,6 +510,7 @@ fn task_status(view: &View, node: &Node, path: &Path, root_id: &str, body: &str)
             folder_root_id: root_id.to_string(),
         },
         body_has_open_question: has_open_question(body),
+        body: body.into(),
     });
     let tree = Tree::build(&snapshot);
     compute(&tree, view.links(), &HashMap::new())
@@ -534,6 +548,9 @@ fn render_node(node: &Node) -> Result<String, ToolError> {
     }
     if let Some(done_when) = &node.done_when {
         set("done_when", YamlOut::str(done_when));
+    }
+    if let Some(join) = &node.for_join {
+        set("for_join", YamlOut::str(join));
     }
     if let Some(mode) = node.framer_mode {
         set("framer_mode", YamlOut::str(tag(&mode)));

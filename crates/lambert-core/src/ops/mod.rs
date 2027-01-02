@@ -1,4 +1,4 @@
-//! The tool-operation core: the one entry point a host calls for any of the 15
+//! The tool-operation core: the one entry point a host calls for any of the 17
 //! `lambert.*` tools.
 //!
 //! A host's handler is: availability check, then the write guard when
@@ -39,10 +39,13 @@ mod backfill;
 // ops: job_plan (L4)
 mod job_plan;
 
+// ops: joins (L5)
+mod joins;
+
 pub use descriptors::{descriptors, OpDescriptor};
 
-/// The 15 tool names, in the PRD's order; later tools are added last.
-pub const NAMES: [&str; 15] = [
+/// The 17 tool names, in the PRD's order; later tools are added last.
+pub const NAMES: [&str; 17] = [
     "lambert.list",
     "lambert.get",
     "lambert.node_create",
@@ -58,6 +61,8 @@ pub const NAMES: [&str; 15] = [
     "lambert.session_log",
     "lambert.summarize_lineage",
     "lambert.job_plan",
+    "lambert.joins",
+    "lambert.join_settle",
 ];
 
 /// A tool failure: a stable `code`, a human `detail` and any extra keys.
@@ -123,7 +128,8 @@ pub fn is_write(name: &str, args: &Value) -> bool {
         | "lambert.node_unlink"
         | "lambert.resolve"
         | "lambert.frame"
-        | "lambert.job_plan" => true,
+        | "lambert.job_plan"
+        | "lambert.join_settle" => true,
         "lambert.backfill" => args.get("apply").is_some() || args.get("undo").is_some(),
         _ => false,
     }
@@ -207,6 +213,10 @@ pub fn call(
 
         // ops: job_plan (L4)
         "lambert.job_plan" => job_plan::job_plan(engine, sources, args, ctx),
+
+        // ops: joins (L5)
+        "lambert.joins" => joins::joins(engine, sources, args),
+        "lambert.join_settle" => joins::join_settle(engine, sources, args, ctx),
 
         // async ops: the host's framer (NF2)
         "lambert.frame" | "lambert.summarize_lineage" => {

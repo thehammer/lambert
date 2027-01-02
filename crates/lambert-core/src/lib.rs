@@ -14,6 +14,8 @@
 //! a node must pass to be a task ([`gate`]), and the tree index with its
 //! structural problems, lookup and `framer_mode` inheritance ([`tree`]), and the
 //! conflict graph among a goal's children with its resolutions ([`conflicts`]),
+//! the joins of a whole plan, where tasks rely on each other, with their answers and
+//! the files too many tasks touch ([`joins`]),
 //! and the edits a resolution makes, planned without touching disk ([`resolve`]),
 //! the host boundary for job and PR facts ([`sources`]) and the links derived
 //! from them ([`links`]), and the computed status, progress, first-try and
@@ -24,7 +26,7 @@
 //! status write-back, and the one write flow ([`engine`]),
 //! the framer's step contract and in-memory draft tree ([`framer`]),
 //! and the tool-operation core: error type, descriptors, write classification and
-//! dispatch of the 14 `lambert.*` tools ([`ops`]),
+//! dispatch of the 17 `lambert.*` tools ([`ops`]),
 //! and the backfill that proposes front matter for PRDs that have none ([`backfill`]).
 //!
 //! The crate knows nothing about its host. The host passes every directory and
@@ -42,6 +44,7 @@ pub mod events;
 pub mod framer;
 pub mod gate;
 pub mod history;
+pub mod joins;
 pub mod links;
 pub mod ops;
 pub mod render;

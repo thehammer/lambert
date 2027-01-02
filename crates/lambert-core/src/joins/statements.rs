@@ -1,0 +1,620 @@
+//! Reading who is said to do the work of a link.
+//!
+//! A **link statement** is a line in which another node is the subject of a
+//! connecting word, and something is named in code: "the hook `Bar.onTap`,
+//! which shell supplies", "panel connects `onTap` to `showMenu`".
+//!
+//! All the words and rules are in this file:
+//!
+//! - **A reference** is a node's full id, or its last part when only one node
+//!   of the plan has that last part.
+//! - **A connecting word** is one of [`VERBS`], in any tense. Its subject is the
+//!   reference just before it, with nothing but [`BETWEEN`] words in the way,
+//!   the reference before "which" or "that", or the one after "by".
+//! - **A code name** is a name some node of the plan declares, or a word with
+//!   `.`, `::`, `()` or a capital inside it. Names are compared by their last
+//!   part.
+//! - **The names of a statement** are those after the connecting word, up to
+//!   the end of the clause, and, for "which" and the passive, the nearest ones
+//!   before it.
+//! - A clause with a [`NEGATIONS`] word, or that starts with "if", says nothing.
+//!
+//! A sentence these rules do not follow is missed rather than guessed at.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// A connecting verb: its active forms, its past form (also the passive), and
+/// the word that must follow it.
+struct Verb {
+    active: [&'static str; 3],
+    past: &'static str,
+    particle: Option<&'static str>,
+}
+
+const fn verb(active: [&'static str; 3], past: &'static str) -> Verb {
+    Verb {
+        active,
+        past,
+        particle: None,
+    }
+}
+
+const VERBS: [Verb; 7] = [
+    verb(["supply", "supplies", "supplying"], "supplied"),
+    verb(["provide", "provides", "providing"], "provided"),
+    verb(["connect", "connects", "connecting"], "connected"),
+    verb(["wire", "wires", "wiring"], "wired"),
+    verb(["set", "sets", "setting"], "set"),
+    Verb {
+        active: ["fill", "fills", "filling"],
+        past: "filled",
+        particle: Some("in"),
+    },
+    Verb {
+        active: ["hook", "hooks", "hooking"],
+        past: "hooked",
+        particle: Some("up"),
+    },
+];
+
+/// Words that may stand between a subject and its connecting word.
+const BETWEEN: [&str; 24] = [
+    "will", "shall", "must", "should", "also", "then", "now", "later", "already", "itself", "to",
+    "has", "have", "had", "is", "are", "was", "were", "be", "been", "being", "do", "does", "did",
+];
+/// Words that only say what kind of node a reference is.
+const KINDS: [&str; 4] = ["goal", "task", "node", "the"];
+const RELATIVE: [&str; 3] = ["which", "that", "who"];
+const NEGATIONS: [&str; 9] = [
+    "not", "never", "no", "cannot", "nor", "neither", "without", "nothing", "nobody",
+];
+/// Words that end the part of a clause that says what is connected.
+const ENDS: [&str; 24] = [
+    "so", "because", "when", "whenever", "while", "where", "which", "that", "if", "once", "until",
+    "unless", "after", "before", "but", "then", "for", "in", "on", "using", "via", "by", "as",
+    "instead",
+];
+/// Words with a capital inside that are not code.
+const NOT_CODE: [&str; 8] = [
+    "GitHub",
+    "GitLab",
+    "JavaScript",
+    "TypeScript",
+    "iOS",
+    "macOS",
+    "iPad",
+    "iPhone",
+];
+/// Endings that make a dotted word a file name.
+const FILE_ENDINGS: [&str; 20] = [
+    "rs", "swift", "py", "ts", "tsx", "js", "jsx", "go", "rb", "php", "java", "kt", "md", "json",
+    "jsonl", "toml", "yml", "yaml", "html", "css",
+];
+/// How many plain words may stand between a name and the "which" about it.
+const MAX_WORDS_AFTER_NAME: usize = 2;
+
+/// What a plan's lines are read against.
+pub(super) struct Vocabulary {
+    root_id: String,
+    /// Full ids and unique last parts, to the full id.
+    references: HashMap<String, String>,
+    /// The last part of every name a node declares.
+    declared: HashSet<String>,
+}
+
+/// One thing a line says: `subject` connects `names`, or, `negated`, does not.
+#[derive(Debug, PartialEq)]
+pub(super) struct Said {
+    pub subject: String,
+    pub names: BTreeSet<String>,
+    pub negated: bool,
+}
+
+impl Vocabulary {
+    pub fn new<'a>(
+        root_id: &str,
+        ids: impl Iterator<Item = &'a str>,
+        declared: impl Iterator<Item = &'a str>,
+    ) -> Self {
+        let mut full = HashMap::new();
+        let mut last: HashMap<&str, Option<&str>> = HashMap::new();
+        for id in ids {
+            full.insert(id.to_string(), id.to_string());
+            last.entry(last_part(id))
+                .and_modify(|known| *known = None)
+                .or_insert(Some(id));
+        }
+        let mut references: HashMap<String, String> = last
+            .into_iter()
+            .filter_map(|(part, id)| Some((part.to_string(), id?.to_string())))
+            .collect();
+        references.extend(full);
+        Vocabulary {
+            root_id: root_id.to_string(),
+            references,
+            declared: declared.map(name_of).filter(|n| !n.is_empty()).collect(),
+        }
+    }
+
+    fn reference(&self, token: Option<&Token>) -> Option<&str> {
+        let word = token?.word()?;
+        self.references.get(&word.text).map(String::as_str)
+    }
+
+    /// The last part of `word`, when it is a code name.
+    fn code_name(&self, word: &Word) -> Option<String> {
+        let name = last_part(&word.text);
+        (self.looks_like_code(word) || self.declared.contains(name)).then(|| name.to_string())
+    }
+
+    fn looks_like_code(&self, word: &Word) -> bool {
+        let text = word.text.as_str();
+        if text.contains(['/', '-', '\'']) || !text.starts_with(is_name_start) {
+            return false;
+        }
+        if word.call || text.contains("::") {
+            return true;
+        }
+        if text.contains('.') {
+            let is_id = self.references.contains_key(text)
+                || text
+                    .strip_prefix(self.root_id.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'));
+            let last = last_part(text);
+            return !is_id
+                && last.len() > 1
+                && !FILE_ENDINGS.contains(&last)
+                && text.split('.').all(|part| part.starts_with(is_name_start));
+        }
+        let capitals = text.chars().filter(|c| c.is_uppercase()).count();
+        let small = text.chars().filter(|c| c.is_lowercase()).count();
+        let plural_of_capitals = small == 1 && text.ends_with('s');
+        text.chars().skip(1).any(char::is_uppercase)
+            && capitals > 0
+            && small > 0
+            && !plural_of_capitals
+            && !NOT_CODE.contains(&text)
+    }
+
+    /// Everything `text` says about who connects what.
+    pub fn said(&self, text: &str) -> Vec<Said> {
+        let tokens = tokens(text);
+        (0..tokens.len())
+            .filter_map(|at| self.said_at(&tokens, at))
+            .collect()
+    }
+
+    /// Whether `text` refers to a node other than `id`.
+    pub fn refers_to_another(&self, text: &str, id: &str) -> bool {
+        tokens(text)
+            .iter()
+            .any(|t| self.reference(Some(t)).is_some_and(|r| r != id))
+    }
+
+    /// The last part of every word in `text`, and whether it is written as
+    /// code: in backticks, or looking like it.
+    pub fn words(&self, text: &str) -> Vec<(String, bool)> {
+        tokens(text)
+            .iter()
+            .filter_map(Token::word)
+            .filter(|w| !w.text.contains(['/', '-']))
+            // A node may be called what a name is called; backticks tell.
+            .filter(|w| {
+                let is_name = w.ticked && !w.text.contains('.');
+                is_name || !self.references.contains_key(&w.text)
+            })
+            .map(|w| {
+                let code = w.ticked || self.looks_like_code(w);
+                (last_part(&w.text).to_string(), code)
+            })
+            .collect()
+    }
+
+    fn said_at(&self, tokens: &[Token], at: usize) -> Option<Said> {
+        let (next, past) = connecting(tokens, at)?;
+        let (subject, names) = past
+            .then(|| self.passive(tokens, at, next))
+            .flatten()
+            .or_else(|| self.active(tokens, at, next))?;
+        if names.is_empty() {
+            return None;
+        }
+        let clause = clause_before(tokens, at);
+        if clause.iter().any(|w| is_one_of(w, &["if", "whether"])) {
+            return None;
+        }
+        Some(Said {
+            subject: subject.to_string(),
+            names,
+            negated: clause.iter().any(|w| is_negation(w))
+                || tokens
+                    .get(next)
+                    .and_then(Token::word)
+                    .is_some_and(is_negation),
+        })
+    }
+
+    /// "shell supplies `x`", "`x`, which shell supplies", "shell, which
+    /// supplies `x`".
+    fn active(&self, tokens: &[Token], at: usize, next: usize) -> Option<(&str, BTreeSet<String>)> {
+        let mut names = self.names_after(tokens, next);
+        let skip = |mut i: usize, words: &[&str]| {
+            while i > 0
+                && tokens[i - 1]
+                    .word()
+                    .is_some_and(|w| is_one_of(w, words) || is_negation(w))
+            {
+                i -= 1;
+            }
+            i
+        };
+        let mut i = skip(at, &BETWEEN);
+        if i > 0 && is_relative(&tokens[i - 1]) {
+            i -= 1;
+            if i > 0 && tokens[i - 1] == Token::Comma {
+                i -= 1;
+            }
+            let subject = self.reference(tokens.get(skip(i, &KINDS).checked_sub(1)?))?;
+            return Some((subject, names));
+        }
+        i = skip(i, &KINDS);
+        let subject = self.reference(tokens.get(i.checked_sub(1)?))?;
+        i = skip(i - 1, &KINDS);
+        // "`x`, which shell connects to `y`" is about both; "so that shell
+        // supplies `x`" is not about what came before.
+        let about_what_came_before = i > 0
+            && tokens[i - 1].word().is_some_and(|w| {
+                is_one_of(w, &["which"]) || (is_one_of(w, &["that"]) && names.is_empty())
+            });
+        if about_what_came_before {
+            names.extend(self.names_before(tokens, i - 1));
+        }
+        Some((subject, names))
+    }
+
+    /// "`x` is supplied by shell", "`x` is connected to `y` by shell".
+    fn passive(
+        &self,
+        tokens: &[Token],
+        at: usize,
+        next: usize,
+    ) -> Option<(&str, BTreeSet<String>)> {
+        let by = (next..tokens.len())
+            .take_while(|&i| {
+                tokens[i].word().is_some_and(|w| {
+                    is_one_of(w, &["by"])
+                        || (!is_one_of(w, &ENDS) && connecting(tokens, i).is_none())
+                })
+            })
+            .find(|&i| tokens[i].word().is_some_and(|w| is_one_of(w, &["by"])))?;
+        let subject = (by + 1..tokens.len())
+            .find(|&i| !tokens[i].word().is_some_and(|w| is_one_of(w, &KINDS)))
+            .and_then(|i| self.reference(tokens.get(i)))?;
+        let mut names = self.names_before(tokens, at);
+        names.extend(self.names_after(tokens, next));
+        Some((subject, names))
+    }
+
+    /// The names from `from` to the end of what the clause connects.
+    fn names_after(&self, tokens: &[Token], from: usize) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for (i, token) in tokens.iter().enumerate().skip(from) {
+            let word = match token {
+                Token::Stop => break,
+                // A comma goes on only inside a list of names.
+                Token::Comma if self.is_name_at(tokens, i + 1) => continue,
+                Token::Comma => break,
+                Token::Word(word) => word,
+            };
+            if is_one_of(word, &ENDS) {
+                break;
+            }
+            if connecting(tokens, i).is_some() && !names.is_empty() {
+                break;
+            }
+            names.extend(self.code_name(word));
+        }
+        names
+    }
+
+    fn is_name_at(&self, tokens: &[Token], at: usize) -> bool {
+        tokens[at..]
+            .iter()
+            .filter_map(Token::word)
+            .find(|w| !is_one_of(w, &["and", "or", "the"]))
+            .is_some_and(|w| self.code_name(w).is_some())
+    }
+
+    /// The nearest name before `end`, with those listed along with it.
+    fn names_before(&self, tokens: &[Token], end: usize) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let mut plain = 0;
+        for token in tokens[..end].iter().rev() {
+            let word = match token {
+                Token::Stop => break,
+                Token::Comma => continue,
+                Token::Word(word) => word,
+            };
+            if let Some(name) = self.code_name(word) {
+                names.insert(name);
+            } else if names.is_empty() {
+                let counts = !is_one_of(word, &BETWEEN) && !is_one_of(word, &RELATIVE);
+                plain += usize::from(counts && !is_negation(word));
+                if plain > MAX_WORDS_AFTER_NAME {
+                    break;
+                }
+            } else if !is_one_of(word, &["and", "or"]) {
+                break;
+            }
+        }
+        names
+    }
+}
+
+/// The last part of a declared name, without a parameter list.
+pub(super) fn name_of(declared: &str) -> String {
+    last_part(without_call(declared)).to_string()
+}
+
+/// A declared name as written, without a parameter list.
+pub(super) fn without_call(declared: &str) -> &str {
+    declared.split('(').next().unwrap_or_default().trim()
+}
+
+fn last_part(name: &str) -> &str {
+    name.rsplit([':', '.']).next().unwrap_or(name)
+}
+
+fn is_name_start(c: char) -> bool {
+    c.is_alphabetic() || c == '_'
+}
+
+fn is_one_of(word: &Word, words: &[&str]) -> bool {
+    !word.ticked && words.iter().any(|w| word.text.eq_ignore_ascii_case(w))
+}
+
+fn is_negation(word: &Word) -> bool {
+    is_one_of(word, &NEGATIONS) || (!word.ticked && word.text.ends_with("n't"))
+}
+
+fn is_relative(token: &Token) -> bool {
+    token.word().is_some_and(|w| is_one_of(w, &RELATIVE))
+}
+
+/// Whether a connecting word starts at `at`: where what follows it starts, and
+/// whether it is in its past form.
+fn connecting(tokens: &[Token], at: usize) -> Option<(usize, bool)> {
+    let word = tokens[at].word()?;
+    VERBS.iter().find_map(|v| {
+        let past = is_one_of(word, &[v.past]);
+        if !past && !is_one_of(word, &v.active) {
+            return None;
+        }
+        match v.particle {
+            None => Some((at + 1, past)),
+            Some(p) => tokens
+                .get(at + 1)
+                .and_then(Token::word)
+                .is_some_and(|w| is_one_of(w, &[p]))
+                .then_some((at + 2, past)),
+        }
+    })
+}
+
+/// The words of the clause that ends just before `at`, latest first.
+fn clause_before(tokens: &[Token], at: usize) -> Vec<&Word> {
+    tokens[..at]
+        .iter()
+        .rev()
+        .map_while(Token::word)
+        .take_while(|w| !is_one_of(w, &RELATIVE) && !is_one_of(w, &["and", "but"]))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Words
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, PartialEq)]
+struct Word {
+    text: String,
+    /// Written in backticks.
+    ticked: bool,
+    /// Written with parentheses after it.
+    call: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Token {
+    Word(Word),
+    Comma,
+    /// The end of a sentence or of a part of one.
+    Stop,
+}
+
+impl Token {
+    fn word(&self) -> Option<&Word> {
+        match self {
+            Token::Word(w) => Some(w),
+            _ => None,
+        }
+    }
+}
+
+fn tokens(text: &str) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut ticked = false;
+    let mut word = String::new();
+    for c in text.chars() {
+        let c = if c == '\u{2019}' { '\'' } else { c };
+        if c.is_alphanumeric() || "_.:/-'()".contains(c) {
+            word.push(c);
+            continue;
+        }
+        push_word(&mut out, &std::mem::take(&mut word), ticked);
+        match c {
+            '`' => ticked = !ticked,
+            ',' => out.push(Token::Comma),
+            ';' | '!' | '?' | '\u{2014}' | '\u{2013}' => out.push(Token::Stop),
+            _ => {}
+        }
+    }
+    push_word(&mut out, &word, ticked);
+    out
+}
+
+/// Push what a run of word characters holds: the word, and the punctuation
+/// around it.
+fn push_word(out: &mut Vec<Token>, run: &str, ticked: bool) {
+    let inner = run.trim_start_matches(['(', ')', '\'', '.', ':', '-', '/']);
+    let before = &run[..run.len() - inner.len()];
+    if before.contains(['.', ':']) || (inner.is_empty() && before.contains('-')) {
+        out.push(Token::Stop);
+    } else if before.contains(['(', ')']) {
+        out.push(Token::Comma);
+    }
+    let (name, rest, call) = match inner.split_once('(') {
+        Some((name, rest)) => (name, rest, true),
+        None => (inner, "", false),
+    };
+    let text = name.trim_end_matches([')', '\'', '.', ':', '-', '/']);
+    let after = &name[text.len()..];
+    let text = text.strip_suffix("'s").unwrap_or(text);
+    if !text.is_empty() {
+        out.push(Token::Word(Word {
+            text: text.to_string(),
+            ticked,
+            call,
+        }));
+    }
+    if after.contains(['.', ':']) || rest.ends_with(['.', ':']) {
+        out.push(Token::Stop);
+    } else if after.contains(')') {
+        out.push(Token::Comma);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(text: &str) -> Vec<(String, Vec<String>, bool)> {
+        let ids = [
+            "demo",
+            "demo.panel",
+            "demo.shell",
+            "demo.shell.menu",
+            "demo.side-bar",
+        ];
+        Vocabulary::new("demo", ids.into_iter(), ["banner"].into_iter())
+            .said(text)
+            .into_iter()
+            .map(|s| (s.subject, s.names.into_iter().collect(), s.negated))
+            .collect()
+    }
+
+    #[track_caller]
+    fn says(text: &str, subject: &str, names: &[&str]) {
+        let names = names.iter().map(|n| n.to_string()).collect();
+        assert_eq!(read(text), [(subject.to_string(), names, false)], "{text}");
+    }
+
+    #[test]
+    fn the_subject_is_the_node_before_the_verb_or_after_by() {
+        says("shell supplies `onTap`", "demo.shell", &["onTap"]);
+        says(
+            "expects goal shell to supply `onTap`.",
+            "demo.shell",
+            &["onTap"],
+        );
+        says("the panel goal wires up `onTap`", "demo.panel", &["onTap"]);
+        says(
+            "calls the hook `onTap` (which the side-bar fills in)",
+            "demo.side-bar",
+            &["onTap"],
+        );
+        says(
+            "goal shell, which supplies `onTap`, is later",
+            "demo.shell",
+            &["onTap"],
+        );
+        says(
+            "`onTap` is connected to `showMenu` by demo.shell.menu",
+            "demo.shell.menu",
+            &["onTap", "showMenu"],
+        );
+        says("`onTap`, supplied by the shell", "demo.shell", &["onTap"]);
+    }
+
+    #[test]
+    fn only_the_names_the_verb_is_about_are_taken() {
+        says(
+            "Renders `PanelView` and calls `Bar.onTap()`, which shell supplies",
+            "demo.shell",
+            &["onTap"],
+        );
+        says(
+            "shell supplies `onTap` so `PanelView` can open",
+            "demo.shell",
+            &["onTap"],
+        );
+        says(
+            "Opens `PanelView` so that shell supplies `onTap`",
+            "demo.shell",
+            &["onTap"],
+        );
+        says(
+            "shell connects `onTap`, `onHold` and `onDrag` to `showMenu`. `PanelView` is new.",
+            "demo.shell",
+            &["onDrag", "onHold", "onTap", "showMenu"],
+        );
+    }
+
+    #[test]
+    fn two_clauses_are_two_statements() {
+        assert_eq!(
+            read("shell supplies `onTap` and goal panel wires it to `showMenu`"),
+            [
+                ("demo.shell".to_string(), vec!["onTap".to_string()], false),
+                (
+                    "demo.panel".to_string(),
+                    vec!["showMenu".to_string()],
+                    false
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_negated_clause_is_marked_and_a_conditional_one_says_nothing() {
+        for text in [
+            "shell does not connect `onTap`",
+            "shell doesn't connect `onTap`",
+            "`onTap` is not supplied by shell",
+            "shell never sets `onTap`",
+            "shell supplies no `onTap` hook",
+        ] {
+            assert!(read(text).iter().all(|s| s.2), "{text}");
+            assert_eq!(read(text).len(), 1, "{text}");
+        }
+        assert!(read("if shell supplies `onTap`, use it").is_empty());
+    }
+
+    #[test]
+    fn plain_sentences_say_nothing() {
+        for text in [
+            "shell supplies the token from GitHub",
+            "shell provides two APIs",
+            "shell provides the list in state.json",
+            "the settings of shell hold `onTap`",
+            "a set of hooks for the shell: `onTap`",
+            "uses `onTap` from shell",
+            "supplies `onTap` to shell",
+            "shell comes first, e.g. it sets the tone",
+            "shell supplies demo.panel with its data",
+            "the hook `onTap` lives in panel; shell supplies the rest",
+        ] {
+            assert_eq!(read(text), [], "{text}");
+        }
+    }
+}

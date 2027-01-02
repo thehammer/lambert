@@ -15,7 +15,34 @@ pull requests and plan documents), and routes each `lambert.*` tool call to
 `ops::call`. Before calling, the host guards writes with `ops::is_write`.
 `ops::descriptors()` gives the tool names, descriptions and input schemas.
 
-There are 15 tools. The last, `lambert.job_plan`, writes the job plan file for a ready task (under `.claude/plans`, from the tree and the host's `job_plan` settings) and links it to the node; it does not start a job, and it will not overwrite a hand-edited plan unless asked.
+There are 17 tools. One of them, `lambert.job_plan`, writes the job plan file for a ready task (under `.claude/plans`, from the tree and the host's `job_plan` settings) and links it to the node; it does not start a job, and it will not overwrite a hand-edited plan unless asked.
+
+## Joins
+
+A **join** is a place where one task relies on another. `lambert.joins` reads a whole plan, at any depth, and lists the joins nobody has settled:
+
+- **made twice**: two tasks make the same name in the same language, in different files.
+- **link**: a node says that another one supplies or connects something, and no task there does.
+- **same thing**: names in two languages that an answer said are one thing.
+
+It also lists **busy files**, which five or more unfinished tasks touch (test files don't count), with a proposed order for those tasks. The tool is read-only: like any other read, it may only bring a stored `status` up to date.
+
+`lambert.join_settle` stores the answer, in the optional `joins` list of the lowest goal above all the sides:
+
+| `answer` | Needs | Meaning |
+|---|---|---|
+| `owner` | `owner` | That task makes it, or makes the link. |
+| `first` | `first` | That task makes it; the others come after it. |
+| `separate` | `reason` | Two different things that share a name. |
+| `same_thing` | `names`, `tasks` | Names in two languages are one thing. It may make a join that no check found. |
+| `order` | | Put a busy file's tasks in the proposed order. |
+| `side_by_side` | `reason` | A busy file's tasks may run together. |
+
+Any answer may also carry a `contract` (a path in the repository) and a `proof`. Every listed join comes with a `settle` call; for a join that is also a conflict between siblings, that call is `lambert.resolve`.
+
+Only the unstarted tasks on an open join are held. The rest of the plan carries on, and a task that has started is left alone. An answered join opens again when a side's approach changes or a new side appears. A busy file holds nothing.
+
+If a join needs a task of its own, create it with `for_join` set to the join's key. A plan may have one such task for every 20 tasks, and always one.
 
 ## Backfill
 

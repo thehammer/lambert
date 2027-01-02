@@ -60,6 +60,7 @@ struct N {
     blocked_on: Vec<String>,
     approach: bool,
     touches: Option<Vec<String>>,
+    creates: Vec<String>,
     jobs: Vec<String>,
     prs: Vec<String>,
     reads: Option<Vec<String>>,
@@ -92,6 +93,7 @@ impl N {
             blocked_on: Vec::new(),
             approach,
             touches: None,
+            creates: Vec::new(),
             jobs: Vec::new(),
             prs: Vec::new(),
             reads: None,
@@ -133,6 +135,11 @@ impl N {
     /// File status `blocked`, waiting on the operator.
     fn operator_blocked(self) -> N {
         self.status("blocked").blocked_on(&["operator"])
+    }
+
+    fn creates(mut self, names: &[&str]) -> N {
+        self.creates = sv(names);
+        self
     }
 
     fn touches(mut self, files: &[&str]) -> N {
@@ -230,9 +237,14 @@ impl N {
                 .reads
                 .clone()
                 .unwrap_or_else(|| vec![self.root_segment().to_string()]);
+            let creates = if self.creates.is_empty() {
+                String::new()
+            } else {
+                format!("    creates: {}\n", flow(&self.creates))
+            };
             t.push_str(&format!(
                 "approach:\n  summary: Do the probe work in one pass.\n  commits_to: [one pass]\n  \
-                 touches: {}\n  interfaces:\n    changes: []\n    uses: []\n  \
+                 touches: {}\n  interfaces:\n    changes: []\n    uses: []\n{creates}  \
                  constraints_read: {}\n  committed_at: \"{}\"\n",
                 flow(&touches),
                 flow(&reads),
@@ -793,6 +805,28 @@ fn a_conflict_resolved_by_ordering_is_not_flagged() {
     assert_eq!(unresolved_count(&scn, "cx.g"), 0, "fixture is resolved");
     scn.attention()
         .assert_not_carried_by(&["cx.g", "cx"], Reason::UnresolvedConflict);
+}
+
+// ---------------------------------------------------------------------------
+// L5: open_join
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_task_on_an_open_join_carries_open_join_and_so_do_its_ancestors() {
+    let scn = Scenario::new(&[
+        N::goal("cx.g"),
+        N::task("cx.g.a").creates(&["PanelState"]),
+        N::task("cx.g.other"),
+        N::goal("cx.h"),
+        N::goal("cx.h.i"),
+        N::task("cx.h.i.b").creates(&["PanelState"]),
+    ]);
+    let attn = scn.attention();
+    attn.assert_carried_by(
+        &["cx.g.a", "cx.g", "cx.h.i.b", "cx.h.i", "cx.h", "cx"],
+        Reason::OpenJoin,
+    );
+    attn.assert_not_carried_by(&["cx.g.other"], Reason::OpenJoin);
 }
 
 // ---------------------------------------------------------------------------

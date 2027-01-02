@@ -1,4 +1,4 @@
-//! The input schema of each of the 15 `lambert.*` tools.
+//! The input schema of each of the 17 `lambert.*` tools.
 //!
 //! One function per tool, in [`NAMES`](super::NAMES) order. Every schema is a
 //! JSON Schema object with `additionalProperties: false`.
@@ -15,9 +15,9 @@ pub struct OpDescriptor {
     pub input_schema: Value,
 }
 
-/// The 15 descriptors, in [`NAMES`] order.
+/// The 17 descriptors, in [`NAMES`] order.
 pub fn descriptors() -> Vec<OpDescriptor> {
-    let all: [(&'static str, Value); 15] = [
+    let all: [(&'static str, Value); 17] = [
         (
             "Lists nodes as board rows, filtered by status, grain, tag or priority. Closed nodes are hidden unless asked for.",
             list(),
@@ -74,6 +74,14 @@ pub fn descriptors() -> Vec<OpDescriptor> {
         (
             "Writes the job plan file for a ready task and links it to the node. Only works on a ready task. Does not start a job.",
             job_plan(),
+        ),
+        (
+            "Lists the joins of a goal: where tasks beneath it rely on each other, who makes and connects what, and the call that settles each. Also lists files many tasks touch, with a proposed order.",
+            joins(),
+        ),
+        (
+            "Answers one join, or accepts or declines the proposed order of a busy file. Held tasks become ready once every join they are on is answered.",
+            join_settle(),
         ),
     ];
     NAMES
@@ -185,6 +193,11 @@ fn node_create() -> Value {
             "framer_mode": { "type": "string" },
             "blocked_on": { "type": "array", "items": { "type": "string" } },
             "blocked_reason": { "type": "string" },
+            "for_join": {
+                "type": "string",
+                "description": "Tasks only: the key of the join this extra task exists to settle or prove. \
+                    A plan may have few of these; prefer a check in an existing task.",
+            },
             // Root node.
             "path": { "type": "string" },
             "status": { "type": "string" },
@@ -222,6 +235,10 @@ fn node_update() -> Value {
             "superseded_by": { "type": ["string", "null"] },
             "priority": { "type": "string" },
             "tags": { "type": "array", "items": { "type": "string" } },
+            "for_join": {
+                "type": ["string", "null"],
+                "description": "Tasks only: the key of the join this extra task exists for, as in node_create.",
+            },
             "reason": { "type": "string" },
             "force": { "type": "boolean" },
             "requirements_revised": {
@@ -355,5 +372,45 @@ fn job_plan() -> Value {
             "overwrite": { "type": "boolean" },
         }),
         &["node_id"],
+    )
+}
+
+fn joins() -> Value {
+    object(
+        json!({
+            "node_id": { "type": "string", "description": "A goal." },
+            "include_answered": { "type": "boolean" },
+        }),
+        &["node_id"],
+    )
+}
+
+fn join_settle() -> Value {
+    let strings = json!({ "type": "array", "items": { "type": "string" } });
+    object(
+        json!({
+            "node_id": { "type": "string", "description": "A goal the join is listed for." },
+            "join": {
+                "type": "string",
+                "description": "The join's key, from lambert.joins. Left out for a new `same_thing`.",
+            },
+            "answer": {
+                "type": "string",
+                "description": "owner (needs `owner`), first (needs `first`), separate (needs `reason`), \
+                    same_thing (needs `names` and `tasks`), or, for a busy file, order or \
+                    side_by_side (needs `reason`).",
+            },
+            "owner": { "type": "string", "description": "The task that makes or connects it." },
+            "first": { "type": "string", "description": "The task the others wait for." },
+            "reason": { "type": "string" },
+            "names": strings,
+            "tasks": strings,
+            "contract": {
+                "type": "string",
+                "description": "Path, inside the repo, of a test file both sides test against.",
+            },
+            "proof": { "type": "string", "description": "What proves the join works." },
+        }),
+        &["node_id", "answer"],
     )
 }

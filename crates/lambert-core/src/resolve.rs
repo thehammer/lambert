@@ -357,6 +357,8 @@ fn build_new_node(
         done_when: new.done_when.clone(),
         conflicts_with: Vec::new(),
         resolution: Vec::new(),
+        joins: Vec::new(),
+        for_join: None,
         framer_mode: None,
         lineage: None,
         superseded_by: None,

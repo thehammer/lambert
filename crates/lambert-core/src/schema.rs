@@ -173,6 +173,48 @@ pub struct Resolution {
     pub reason: Option<String>,
 }
 
+/// How a join was answered. See [`crate::joins`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinAnswerKind {
+    Owner,
+    First,
+    Separate,
+    SameThing,
+    Order,
+    SideBySide,
+}
+
+/// One side of an answered join: the node, and what it had planned then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JoinSide {
+    pub node_id: String,
+    pub hash: String,
+}
+
+/// The stored answer to a join, kept on the lowest goal above all its sides.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JoinAnswer {
+    pub key: String,
+    pub answer: JoinAnswerKind,
+    pub by: String,
+    pub at: Stamp,
+    pub names: Vec<String>,
+    pub sides: Vec<JoinSide>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Repo-relative path of a test file both sides test against.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
+    /// What proves the join works.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct QuestionOption {
     pub label: String,
@@ -221,6 +263,12 @@ pub struct Node {
     pub done_when: Option<String>,
     pub conflicts_with: Vec<String>,
     pub resolution: Vec<Resolution>,
+    /// Goals only: the answers to the joins beneath it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<JoinAnswer>,
+    /// The key of the join this extra task exists to settle or prove.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub for_join: Option<String>,
     pub framer_mode: Option<FramerMode>,
     pub lineage: Option<Lineage>,
     pub superseded_by: Option<String>,

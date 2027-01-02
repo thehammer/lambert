@@ -333,6 +333,8 @@ mod tests {
             done_when: None,
             conflicts_with: Vec::new(),
             resolution: Vec::new(),
+            joins: Vec::new(),
+            for_join: None,
             framer_mode: None,
             lineage: lineage.map(|(s, i)| Lineage {
                 session_id: s.to_string(),

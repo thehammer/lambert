@@ -224,6 +224,7 @@ impl Draft {
                 folder_root_id: self.root_id.clone(),
             },
             body_has_open_question: false,
+            body: body.into(),
         };
         self.rebuild_with(|files| files.push(file));
         self.bodies.insert(id.to_string(), body.to_string());

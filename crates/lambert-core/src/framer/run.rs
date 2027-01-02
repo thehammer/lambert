@@ -1381,6 +1381,8 @@ fn new_child(
         done_when: c.done_when.clone(),
         conflicts_with: Vec::new(),
         resolution: Vec::new(),
+        joins: Vec::new(),
+        for_join: None,
         framer_mode: None,
         lineage: None,
         superseded_by: None,
