@@ -22,7 +22,7 @@ There are 17 tools. One of them, `lambert.job_plan`, writes the job plan file fo
 A **join** is a place where one task relies on another. `lambert.joins` reads a whole plan, at any depth, and lists the joins nobody has settled:
 
 - **made twice**: two tasks make the same name in the same language, in different files.
-- **link**: a node says that another one supplies or connects something, and no task of that other node does. A task does when it lists the name under `creates` or `changes`, or has it in its own `commits_to` or `done_when`; listing it under `uses` only says that it needs it. When two goals each name the other, each of them needs such a task.
+- **link**: a node says that another one supplies or connects something, and no task of that other node does. A task does when it lists the name under `creates` or `changes`, or writes it as code in its own `commits_to` or `done_when`; listing it under `uses` only says that it needs it. When two goals each name the other, each of them needs such a task.
 - **same thing**: names in two languages that an answer said are one thing.
 
 Links are read from `commits_to` lines such as "Rows call `Panel.onTap`, which `demo.shell` supplies". Name the other node by its full id, or by its last part; a last part that is one plain word (`shell`) needs backticks, as it may be just a word. Keep the name of the thing in the same clause as the verb. A sentence that doesn't read this way is skipped, not guessed at.

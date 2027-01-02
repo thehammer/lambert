@@ -33,6 +33,8 @@ struct Verb {
     ing: &'static str,
     past: &'static str,
     particle: Option<&'static str>,
+    /// Two names after it are two things, not the two ends of one link.
+    apart: bool,
 }
 
 const fn verb([bare, third, ing]: [&'static str; 3], past: &'static str) -> Verb {
@@ -42,17 +44,25 @@ const fn verb([bare, third, ing]: [&'static str; 3], past: &'static str) -> Verb
         ing,
         past,
         particle: None,
+        apart: false,
     }
 }
 
-const VERBS: [Verb; 7] = [
-    verb(["supply", "supplies", "supplying"], "supplied"),
-    verb(["provide", "provides", "providing"], "provided"),
+static VERBS: [Verb; 7] = [
+    Verb {
+        apart: true,
+        ..verb(["supply", "supplies", "supplying"], "supplied")
+    },
+    Verb {
+        apart: true,
+        ..verb(["provide", "provides", "providing"], "provided")
+    },
     verb(["connect", "connects", "connecting"], "connected"),
     verb(["wire", "wires", "wiring"], "wired"),
     verb(["set", "sets", "setting"], "set"),
     Verb {
         particle: Some("in"),
+        apart: true,
         ..verb(["fill", "fills", "filling"], "filled")
     },
     Verb {
@@ -74,6 +84,17 @@ const BEFORE_ING: [&str; 7] = ["is", "are", "was", "were", "be", "been", "being"
 const DETERMINERS: [&str; 14] = [
     "a", "an", "the", "its", "their", "our", "your", "this", "these", "those", "each", "every",
     "any", "another",
+];
+/// Out of [`BETWEEN`], those that say one thing came before: "`x` is supplied".
+const ONE_THING: [&str; 3] = ["is", "was", "has"];
+/// Words that make the next node no subject: "a tap on a row from `panel` sets".
+const PREPOSITIONS: [&str; 11] = [
+    "of", "from", "in", "on", "to", "with", "for", "by", "at", "into", "via",
+];
+/// Words that start a clause, so that a "not" before them is not about it.
+const CLAUSE_STARTS: [&str; 15] = [
+    "which", "that", "who", "and", "but", "so", "because", "when", "whenever", "while", "where",
+    "once", "until", "after", "before",
 ];
 const ARTICLES: [&str; 3] = ["a", "an", "the"];
 const LINKING: [&str; 2] = ["and", "or"];
@@ -124,6 +145,8 @@ pub(super) struct Vocabulary {
 pub(super) struct Said {
     pub subject: String,
     pub names: BTreeSet<String>,
+    /// Each name is a thing of its own, so each may have its own maker.
+    pub apart: bool,
     pub negated: bool,
 }
 
@@ -221,9 +244,9 @@ impl Vocabulary {
             .any(|t| self.reference(Some(t)).is_some_and(|r| r != id))
     }
 
-    /// The last part of every word in `text`, and whether it is written as
-    /// code: in backticks, or looking like it.
-    pub fn words(&self, text: &str) -> Vec<(String, bool)> {
+    /// The last part of every word in `text` that is written as code: in
+    /// backticks, or looking like it.
+    pub fn names_in(&self, text: &str) -> BTreeSet<String> {
         tokens(text)
             .iter()
             .filter_map(Token::word)
@@ -233,15 +256,13 @@ impl Vocabulary {
                 let is_name = w.ticked && !w.text.contains('.');
                 is_name || !self.references.contains_key(&w.text)
             })
-            .map(|w| {
-                let code = w.ticked || self.looks_like_code(w);
-                (last_part(&w.text).to_string(), code)
-            })
+            .filter(|w| w.ticked || self.looks_like_code(w))
+            .map(|w| last_part(&w.text).to_string())
             .collect()
     }
 
     fn said_at(&self, tokens: &[Token], at: usize) -> Option<Said> {
-        let (next, past) = connecting(tokens, at)?;
+        let (verb, next, past) = connecting(tokens, at)?;
         let (subject, names) = past
             .then(|| self.passive(tokens, at, next))
             .flatten()
@@ -256,6 +277,7 @@ impl Vocabulary {
         Some(Said {
             subject: subject.to_string(),
             names,
+            apart: verb.apart,
             negated: clause.iter().any(|w| is_negation(w))
                 || tokens
                     .get(next)
@@ -278,13 +300,19 @@ impl Vocabulary {
             return Some((subject, names));
         }
         let (start, subject) = self.reference_before(tokens, i)?;
+        // "Waits for `shell` to supply `x`" is about the shell all the same.
+        let is_part_of_another =
+            word_before(tokens, start).is_some_and(|w| is_one_of(w, &PREPOSITIONS));
+        if is_part_of_another && !is_led_by(tokens, at, &["to"]) {
+            return None;
+        }
         // "`x`, which shell connects to `y`" is about both; "so that shell
         // supplies `x`" is not about what came before.
         let about_what_came_before = word_before(tokens, start).is_some_and(|w| {
             is_one_of(w, &["which"]) || (is_one_of(w, &["that"]) && names.is_empty())
         });
         if about_what_came_before {
-            names.extend(self.names_before(tokens, start - 1));
+            names.extend(self.names_before(tokens, start - 1, usize::MAX));
         }
         Some((subject, names))
     }
@@ -307,7 +335,12 @@ impl Vocabulary {
         let subject = (by + 1..tokens.len())
             .find(|&i| !tokens[i].word().is_some_and(|w| is_one_of(w, &KINDS)))
             .and_then(|i| self.reference(tokens.get(i)))?;
-        let mut names = self.names_before(tokens, at);
+        let most = if is_led_by(tokens, at, &ONE_THING) {
+            1
+        } else {
+            usize::MAX
+        };
+        let mut names = self.names_before(tokens, at, most);
         names.extend(self.names_after(tokens, next));
         Some((subject, names))
     }
@@ -361,8 +394,9 @@ impl Vocabulary {
         is_name(0) || (has_article && (is_name(1) || is_name(2)))
     }
 
-    /// The nearest name before `end`, with those listed along with it.
-    fn names_before(&self, tokens: &[Token], end: usize) -> BTreeSet<String> {
+    /// The nearest name before `end`, with those listed along with it, up to
+    /// `most`.
+    fn names_before(&self, tokens: &[Token], end: usize, most: usize) -> BTreeSet<String> {
         let mut names = BTreeSet::new();
         let mut plain = 0;
         for token in tokens[..end].iter().rev() {
@@ -371,6 +405,9 @@ impl Vocabulary {
                 Token::Comma => continue,
                 Token::Word(word) => word,
             };
+            if names.len() == most {
+                break;
+            }
             if let Some(name) = self.code_name(word) {
                 names.insert(name);
             } else if names.is_empty() {
@@ -431,13 +468,26 @@ fn skip_back(tokens: &[Token], end: usize, words: &[&str]) -> usize {
     end - run.count()
 }
 
-/// Whether a connecting word starts at `at`: where what follows it starts, and
-/// whether it is in its past form.
-fn connecting(tokens: &[Token], at: usize) -> Option<(usize, bool)> {
-    let word = tokens[at].word()?;
-    let verb = VERBS
+/// Whether one of `words`, or a word like "doesn't", is among the words that
+/// stand between the one at `at` and its subject.
+fn is_led_by(tokens: &[Token], at: usize, words: &[&str]) -> bool {
+    tokens[skip_back(tokens, at, &BETWEEN)..at]
         .iter()
-        .find(|v| is_one_of(word, &[v.bare, v.third, v.ing, v.past]))?;
+        .filter_map(Token::word)
+        .any(|w| is_one_of(w, words) || w.text.ends_with("n't"))
+}
+
+fn verb_at(tokens: &[Token], at: usize) -> Option<&'static Verb> {
+    let word = tokens[at].word()?;
+    VERBS
+        .iter()
+        .find(|v| is_one_of(word, &[v.bare, v.third, v.ing, v.past]))
+}
+
+/// The connecting word that starts at `at`: its verb, where what follows it
+/// starts, and whether it is in its past form.
+fn connecting(tokens: &[Token], at: usize) -> Option<(&'static Verb, usize, bool)> {
+    let verb = verb_at(tokens, at)?;
     let next = match verb.particle {
         None => at + 1,
         Some(p) => {
@@ -445,8 +495,13 @@ fn connecting(tokens: &[Token], at: usize) -> Option<(usize, bool)> {
             is_one_of(particle, &[p]).then_some(at + 2)?
         }
     };
-    let past = is_one_of(word, &[verb.past]);
-    is_used_as_verb(tokens, at, verb).then_some((next, past))
+    // "Must set" has the bare form, "must be set" the past one.
+    let is_bare = is_led_by(tokens, at, &BEFORE_BARE) && !is_led_by(tokens, at, &BEFORE_ING);
+    let past = !is_bare
+        && tokens[at]
+            .word()
+            .is_some_and(|w| is_one_of(w, &[verb.past]));
+    is_used_as_verb(tokens, at, verb).then_some((verb, next, past))
 }
 
 /// Whether the form of `verb` at `at` is a verb there, and not a noun as in "a
@@ -454,24 +509,18 @@ fn connecting(tokens: &[Token], at: usize) -> Option<(usize, bool)> {
 fn is_used_as_verb(tokens: &[Token], at: usize, verb: &Verb) -> bool {
     let is_form = |form: &str| tokens[at].word().is_some_and(|w| is_one_of(w, &[form]));
     let before = word_before(tokens, at);
-    let led_by = |words: &[&str]| {
-        tokens[skip_back(tokens, at, &BETWEEN)..at]
-            .iter()
-            .filter_map(Token::word)
-            .any(|w| is_one_of(w, words) || w.text.ends_with("n't"))
-    };
     if before.is_some_and(|w| is_one_of(w, &DETERMINERS)) {
         false
     } else if is_form(verb.past) || is_form(verb.third) {
         true
     } else if is_form(verb.ing) {
-        led_by(&BEFORE_ING)
+        is_led_by(tokens, at, &BEFORE_ING)
     } else {
         // In "to supply and wire" the second goes with the first.
         let goes_with_another = at > 1
             && before.is_some_and(|w| is_one_of(w, &LINKING))
             && connecting(tokens, at - 2).is_some();
-        led_by(&BEFORE_BARE) || goes_with_another
+        is_led_by(tokens, at, &BEFORE_BARE) || goes_with_another
     }
 }
 
@@ -481,7 +530,7 @@ fn clause_before(tokens: &[Token], at: usize) -> Vec<&Word> {
         .iter()
         .rev()
         .map_while(Token::word)
-        .take_while(|w| !is_one_of(w, &RELATIVE) && !is_one_of(w, &["and", "but"]))
+        .take_while(|w| !is_one_of(w, &CLAUSE_STARTS))
         .collect()
 }
 
@@ -521,7 +570,12 @@ fn tokens(text: &str) -> Vec<Token> {
     let mut word = String::new();
     for c in text.chars() {
         let c = if c == '\u{2019}' { '\'' } else { c };
-        if c.is_alphanumeric() || "_.:/-'()".contains(c) {
+        // `onTap(row: Row, at: Int)` is one name.
+        let in_signature = ticked
+            && c != '`'
+            && word.find('(').is_some_and(|i| i > 0)
+            && word.matches('(').count() > word.matches(')').count();
+        if in_signature || c.is_alphanumeric() || "_.:/-'()".contains(c) {
             word.push(c);
             continue;
         }
@@ -809,6 +863,69 @@ mod tests {
             says(text, "demo.shell", &["onTap"]);
         }
         nothing("`shell` sets a header and reads `User.name`");
+    }
+
+    #[test]
+    fn a_node_after_a_preposition_is_not_the_subject_unless_it_is_to_do_it() {
+        nothing("A tap on a row from `panel` sets `Store.selected`");
+        nothing("The header of demo.api sets `User.name`");
+        says(
+            "waits for `shell` to supply `onTap`",
+            "demo.shell",
+            &["onTap"],
+        );
+        says(
+            "takes it from `shell`, which supplies `onTap`",
+            "demo.shell",
+            &["onTap"],
+        );
+    }
+
+    #[test]
+    fn is_supplied_by_is_about_the_one_name_before_it_and_are_supplied_by_about_all() {
+        says(
+            "Draws `PanelView` and `onTap` is supplied by `shell`",
+            "demo.shell",
+            &["onTap"],
+        );
+        says(
+            "`onHold` and `onTap` are supplied by `shell`",
+            "demo.shell",
+            &["onHold", "onTap"],
+        );
+    }
+
+    #[test]
+    fn must_set_is_not_the_passive_when_a_by_follows() {
+        says(
+            "`shell` must set `onTap` used by `panel`",
+            "demo.shell",
+            &["onTap"],
+        );
+        says("`onTap` must be set by `panel`", "demo.panel", &["onTap"]);
+    }
+
+    #[test]
+    fn a_not_in_one_clause_is_not_about_the_next() {
+        says(
+            "Rows do not respond until `shell` supplies `onTap`",
+            "demo.shell",
+            &["onTap"],
+        );
+    }
+
+    #[test]
+    fn a_name_with_its_parameters_is_one_name() {
+        says(
+            "Rows call `onTap(row: Row)`, which `shell` supplies",
+            "demo.shell",
+            &["onTap"],
+        );
+        says(
+            "`shell` connects `onTap(row, at: Point(x, y))` to `showMenu`",
+            "demo.shell",
+            &["onTap", "showMenu"],
+        );
     }
 
     #[test]

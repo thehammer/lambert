@@ -1734,16 +1734,25 @@ fn large() -> Vec<N> {
     nodes
 }
 
-/// The best of three: a busy machine can slow any one run.
-fn best_of_three(mut run: impl FnMut()) -> Duration {
-    (0..3)
-        .map(|_| {
-            let started = Instant::now();
-            run();
-            started.elapsed()
-        })
-        .min()
-        .unwrap()
+fn timed(run: impl FnOnce()) -> Duration {
+    let started = Instant::now();
+    run();
+    started.elapsed()
+}
+
+/// One of ten tries takes under a second more than `base` does: a busy machine
+/// can slow most of them, and code that is too slow passes none.
+#[track_caller]
+fn assert_adds_under_a_second(base: impl Fn(), run: impl Fn()) {
+    let mut tries = Vec::new();
+    while tries.len() < 10 {
+        let (before, took) = (timed(&base), timed(&run));
+        if took < before + Duration::from_secs(1) {
+            return;
+        }
+        tries.push((before, took));
+    }
+    panic!("too slow each time; (base, run): {tries:?}");
 }
 
 #[test]
@@ -1756,11 +1765,12 @@ fn a_plan_of_300_tasks_with_joins_and_busy_files_is_computed_in_under_a_second()
     assert!(!computed.joins().is_empty());
     assert_eq!(computed.busy_files().len(), 10);
 
-    let took = best_of_three(|| {
-        compute(&tree, &links, &HashMap::new());
-    });
-
-    assert!(took < Duration::from_secs(1), "took {took:?}");
+    assert_adds_under_a_second(
+        || (),
+        || {
+            compute(&tree, &links, &HashMap::new());
+        },
+    );
 }
 
 // Any read of this plan also works out its conflicts, which is slow in a debug
@@ -1773,16 +1783,13 @@ fn listing_the_joins_of_a_plan_of_300_tasks_adds_under_a_second_to_a_read_of_it(
     assert!(!list(&report, "joins").is_empty());
     assert_eq!(list(&report, "busy_files").len(), 10);
 
-    let read = best_of_three(|| {
-        rig.ok("lambert.list", json!({}));
-    });
-    let took = best_of_three(|| {
-        rig.report("demo");
-    });
-
-    assert!(
-        took < read + Duration::from_secs(1),
-        "lambert.joins took {took:?}, and a plain read {read:?}"
+    assert_adds_under_a_second(
+        || {
+            rig.ok("lambert.list", json!({}));
+        },
+        || {
+            rig.report("demo");
+        },
     );
 }
 

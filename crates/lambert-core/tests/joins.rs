@@ -543,6 +543,27 @@ fn a_done_when_line_that_hands_the_name_to_someone_else_does_not_make_the_link()
 }
 
 #[test]
+fn a_plain_word_that_happens_to_be_the_name_does_not_make_the_link() {
+    let line = "demo.shell supplies `Menu.refresh`";
+
+    only(&asked(
+        line,
+        &[menu().done_when("Pull to refresh still works.")],
+    ));
+    quiet(&asked(line, &[menu().done_when("A pull calls `refresh`.")]));
+}
+
+#[test]
+fn two_things_one_node_supplies_may_each_be_made_by_a_task_of_its_own() {
+    let line = "demo.shell supplies `onTap` and `onHold`";
+    let tap = || menu().creates(&["onTap"]);
+    let hold = N::task("demo.shell.dock").creates(&["onHold"]);
+
+    quiet(&asked(line, &[tap(), hold]));
+    only(&asked(line, &[tap()]));
+}
+
+#[test]
 fn a_link_between_two_names_is_made_only_by_one_task_that_makes_both_ends() {
     let line = "demo.shell connects `showBanner` to `onNeedsAccess`";
 

@@ -114,8 +114,8 @@ pub struct Join {
     pub conflict: Option<JoinConflict>,
     /// A task that could own it.
     pub candidate: Option<String>,
-    /// Links without an answer only: the nodes in `named` that no task makes it
-    /// for.
+    /// Links that are not answered only: the nodes in `named` that no task
+    /// makes it for.
     unmade: Vec<String>,
     /// The tasks it holds while it is open.
     held: BTreeSet<String>,
@@ -840,11 +840,19 @@ impl<'a> Plan<'a> {
         let named: BTreeSet<&str> = group.iter().map(|s| s.said.subject.as_str()).collect();
         let owner = answer.and_then(|a| a.owner.as_deref());
         let is_made = |s: &&Stated| {
-            [Some(s.said.subject.as_str()), owner]
+            let own = [Some(s.said.subject.as_str()), owner];
+            let tasks: Vec<&Mentions> = own
                 .into_iter()
                 .flatten()
                 .flat_map(|id| self.tasks_within(id))
-                .any(|task| mentions[task].makes(&s.said.names))
+                .map(|task| &mentions[task])
+                .collect();
+            if s.said.apart {
+                let has_maker = |name| tasks.iter().any(|t| t.made.contains(name));
+                return s.said.names.iter().all(has_maker);
+            }
+            // The ends of a link meet in one task.
+            tasks.iter().any(|t| s.said.names.is_subset(&t.made))
         };
         let unmade: Vec<&Stated> = group.iter().filter(|s| !is_made(s)).collect();
         if unmade.is_empty() && answer.is_none() {
@@ -1172,7 +1180,7 @@ fn group_by_name(stated: Vec<Stated>) -> Vec<Vec<Stated>> {
 #[derive(Default)]
 struct Mentions {
     /// It creates or changes them, or a line it commits to or is done by has
-    /// them and does not say that someone else does it.
+    /// them as code and does not say that someone else does it.
     made: BTreeSet<String>,
     /// They are in its interfaces, or written as code in a line it commits to.
     declared: BTreeSet<String>,
@@ -1192,11 +1200,8 @@ impl Mentions {
             out.declared.insert(name);
         }
         for line in n.node.approach.iter().flat_map(|a| &a.commits_to) {
-            for (name, is_code) in out.read(line, n, words, wanted) {
-                if is_code {
-                    out.declared.insert(name);
-                }
-            }
+            let named = out.read(line, n, words, wanted);
+            out.declared.extend(named);
         }
         if let Some(line) = &n.node.done_when {
             out.read(line, n, words, wanted);
@@ -1204,36 +1209,29 @@ impl Mentions {
         out
     }
 
-    /// Takes the names `line` says the task makes, and gives every name in it,
-    /// with whether it is written as code.
+    /// Takes the names `line` says the task makes, and gives every name in it. A
+    /// plain word that happens to be a name is none.
     fn read(
         &mut self,
         line: &str,
         n: &PlanNode,
         words: &Vocabulary,
         wanted: &HashSet<&str>,
-    ) -> Vec<(String, bool)> {
+    ) -> BTreeSet<String> {
         // Most text names nothing of interest, and reading words is slow.
         if !wanted.iter().any(|name| line.contains(name)) {
-            return Vec::new();
+            return BTreeSet::new();
         }
-        let mut mentioned = words.words(line);
-        mentioned.retain(|(name, _)| wanted.contains(name.as_str()));
+        let mut named = words.names_in(line);
+        named.retain(|name| wanted.contains(name.as_str()));
         let handed_off: BTreeSet<String> = words
             .said(line)
             .into_iter()
             .filter(|s| s.negated || !n.is_within(&s.subject))
             .flat_map(|s| s.names)
             .collect();
-        let own = mentioned.iter().map(|(name, _)| name);
-        self.made
-            .extend(own.filter(|name| !handed_off.contains(*name)).cloned());
-        mentioned
-    }
-
-    /// Whether the task makes the link between `names`: all of them.
-    fn makes(&self, names: &BTreeSet<String>) -> bool {
-        names.is_subset(&self.made)
+        self.made.extend(named.difference(&handed_off).cloned());
+        named
     }
 
     /// Whether the task is a side of a join about one of `names`.
