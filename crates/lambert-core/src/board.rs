@@ -92,6 +92,8 @@ impl Default for Filters {
 /// - `open_join`: a task not started is on a join with no answer, a goal is
 ///   still to make a link that holds no such task, or too many tasks beneath a goal touch
 ///   one file.
+/// - `pr_warning`: an open or merged pull request of the node has a warning
+///   with no answer about the names it added, or did not add.
 /// - `approach_changed_upstream`: an approach the node read was committed
 ///   later than the node's own.
 /// - `stale`: in progress, with no activity (else no file update) for more than
@@ -245,6 +247,7 @@ fn own_reasons(
             conflicts(cx.tree, id).unresolved > 0,
         ),
         (Reason::OpenJoin, !c.open_joins.is_empty()),
+        (Reason::PrWarning, !c.pr_warnings.is_empty()),
         (
             Reason::ApproachChangedUpstream,
             approach_changed_upstream(cx.tree, node),

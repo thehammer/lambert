@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::pr_names::PrNames;
 
 /// Where a job is in its life, as the host reports it (live state already
 /// overlaid).
@@ -118,6 +120,20 @@ pub struct PrFacts {
     pub landed: Landed,
 }
 
+/// What the host knows of the names a pull request adds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrNamesFact {
+    NotChecked {
+        why: String,
+    },
+    /// `names` were read with [`crate::pr_names::read`] from the commit `head`.
+    Checked {
+        head: String,
+        names: PrNames,
+    },
+}
+
 /// Everything Lambert asks of its host to link jobs and pull requests to nodes.
 pub trait LinkSources {
     /// Every known job, with live state already overlaid by the host.
@@ -136,4 +152,15 @@ pub trait LinkSources {
     /// listing can never block on a remote service. `None` when nothing is
     /// cached.
     fn pr(&self, canonical_url: &str) -> Option<PrFacts>;
+
+    /// The names a pull request adds, for a canonical URL. Like
+    /// [`pr`](Self::pr), this **must never reach the network**: it answers from
+    /// what the host already holds. A host that does not supply it has every
+    /// pull request not checked, never clean.
+    fn pr_names(&self, canonical_url: &str) -> PrNamesFact {
+        let _ = canonical_url;
+        PrNamesFact::NotChecked {
+            why: "the host did not supply it".to_string(),
+        }
+    }
 }

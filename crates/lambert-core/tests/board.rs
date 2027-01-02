@@ -30,12 +30,19 @@ mod common;
 
 use std::collections::HashMap;
 use std::fs;
+use std::sync::Arc;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
-use common::{job, pr_facts, pr_url, FakeSources, JobFactsExt, PrFactsExt};
+use common::{
+    added_name, checked, job, pr_facts, pr_names, pr_url, FakeSources, JobFactsExt, PrFactsExt,
+};
 use lambert_core::board::{attention, matches, order, Depth, Filters};
+use lambert_core::clock::FixedClock;
+use lambert_core::config::LambertSettings;
 use lambert_core::conflicts::conflicts;
+use lambert_core::engine::{Engine, EngineConfig};
 use lambert_core::links::{link_all, Links};
+use lambert_core::pr_names::{NameKind, PrName};
 use lambert_core::scan::Repository;
 use lambert_core::schema::{Grain, Priority, Status};
 use lambert_core::sources::{JobFacts, JobState, Landed, PrStatus};
@@ -2200,4 +2207,117 @@ fn an_unframed_root_is_not_ready_to_ship_on_a_merge_that_is_not_on_main() {
             "{landed:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// L6: pr_warning
+//
+// Asked of the engine, which is what gathers the names pull requests added.
+// ---------------------------------------------------------------------------
+
+/// A host where pull request `number` is in `status` and added `names`.
+fn added(host: FakeSources, number: u32, status: PrStatus, names: Vec<PrName>) -> FakeSources {
+    let url = pr_url_of(number);
+    host.with_pr(pr_facts(&url, status))
+        .with_names(&url, checked("h1", pr_names(names)))
+}
+
+fn a_type(name: &str, file: &str) -> Vec<PrName> {
+    vec![added_name(NameKind::Type, name, file)]
+}
+
+/// The attention and computed statuses of one read through the engine.
+fn engine_read(nodes: &[N], host: &FakeSources) -> (Attn, HashMap<String, Status>) {
+    let world = World::with_roots(&[N::root()], nodes);
+    let state = tempfile::tempdir().unwrap();
+    let engine = Engine::open(EngineConfig {
+        root: world.dir.path().to_path_buf(),
+        state_dir: state.path().to_path_buf(),
+        clock: Arc::new(FixedClock(now())),
+        settings: LambertSettings::default(),
+    })
+    .expect("the engine opens");
+    let view = engine.read_view(host).expect("the view is read");
+    let statuses = view
+        .computed()
+        .iter()
+        .map(|(id, c)| (id.to_string(), c.status))
+        .collect();
+    (Attn(view.attention().clone()), statuses)
+}
+
+#[test]
+fn a_task_whose_pr_has_a_warning_carries_pr_warning_and_so_do_its_ancestors() {
+    let nodes = [
+        N::goal("cx.g"),
+        N::task("cx.g.a").prs(&["owner/repo#1"]),
+        N::goal("cx.h"),
+        N::task("cx.h.b").prs(&["owner/repo#2"]),
+        N::goal("cx.i"),
+        N::task("cx.i.lone").prs(&["owner/repo#3"]),
+        N::task("cx.i.unread").prs(&["owner/repo#4"]),
+    ];
+    let host = added(
+        FakeSources::new(),
+        1,
+        PrStatus::Open,
+        a_type("Ledger", "src/cx.g.a.rs"),
+    );
+    let host = added(host, 2, PrStatus::Open, a_type("Ledger", "src/cx.h.b.rs"));
+    // Only information, and nothing known at all.
+    let host = added(host, 3, PrStatus::Open, a_type("Shelf", "src/cx.i.lone.rs"))
+        .with_pr(pr_facts(&pr_url_of(4), PrStatus::Open));
+
+    let (attn, _) = engine_read(&nodes, &host);
+
+    attn.assert_carried_by(
+        &["cx.g.a", "cx.g", "cx.h.b", "cx.h", "cx"],
+        Reason::PrWarning,
+    );
+    attn.assert_not_carried_by(&["cx.i", "cx.i.lone", "cx.i.unread"], Reason::PrWarning);
+}
+
+#[test]
+fn a_task_that_is_done_on_a_merged_pr_still_carries_its_pr_warning() {
+    // A task is done by its job, here one whose pull request merged.
+    let nodes = [
+        N::task("cx.a").jobs(&["job-1"]),
+        N::task("cx.b").prs(&["owner/repo#2"]),
+    ];
+    let merged = job("job-1")
+        .state(JobState::Succeeded)
+        .pr_url(&pr_url_of(1));
+    let host = added(
+        FakeSources::new().with_job(merged),
+        1,
+        PrStatus::Merged,
+        a_type("Ledger", "src/cx.a.rs"),
+    );
+    let host = added(host, 2, PrStatus::Merged, a_type("Ledger", "src/cx.b.rs"));
+
+    let (attn, statuses) = engine_read(&nodes, &host);
+
+    assert_eq!(statuses["cx.a"], Status::Done);
+    attn.assert_carried_by(&["cx.a", "cx.b", "cx"], Reason::PrWarning);
+}
+
+#[test]
+fn a_task_with_no_pr_does_not_carry_the_pr_warning_about_what_it_planned() {
+    let nodes = [
+        N::goal("cx.g"),
+        N::task("cx.g.a").prs(&["owner/repo#1"]),
+        N::goal("cx.h"),
+        N::task("cx.h.planner").creates(&["Ledger"]),
+    ];
+    let host = added(
+        FakeSources::new(),
+        1,
+        PrStatus::Open,
+        a_type("Ledger", "src/cx.g.a.rs"),
+    );
+
+    let (attn, _) = engine_read(&nodes, &host);
+
+    attn.assert_carried_by(&["cx.g.a"], Reason::PrWarning);
+    attn.assert_not_carried_by(&["cx.h.planner", "cx.h"], Reason::PrWarning);
 }

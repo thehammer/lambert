@@ -498,12 +498,12 @@ impl Vocabulary {
 }
 
 /// The last part of a declared name, without a parameter list.
-pub(super) fn name_of(declared: &str) -> String {
+pub(crate) fn name_of(declared: &str) -> String {
     last_part(without_call(declared)).to_string()
 }
 
 /// A declared name as written, without a parameter list.
-pub(super) fn without_call(declared: &str) -> &str {
+pub(crate) fn without_call(declared: &str) -> &str {
     declared.split('(').next().unwrap_or_default().trim()
 }
 

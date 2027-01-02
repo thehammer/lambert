@@ -17,6 +17,9 @@
 //! the joins of a whole plan, where tasks rely on each other, with their answers and
 //! the files too many tasks touch ([`joins`]),
 //! and the edits a resolution makes, planned without touching disk ([`resolve`]),
+//! the names a pull request adds ([`pr_names`]), their comparison with the plan
+//! and each other, which only warns ([`built`]), and that comparison run over a
+//! finished plan from saved files ([`replay`]),
 //! the host boundary for job and PR facts ([`sources`]) and the links derived
 //! from them ([`links`]), and the computed status, progress, first-try and
 //! activity of every node with its edge-triggered write-back plan ([`status`]),
@@ -35,6 +38,7 @@
 mod approach;
 pub mod backfill;
 pub mod board;
+pub mod built;
 pub mod clock;
 pub mod config;
 pub mod conflicts;
@@ -47,7 +51,9 @@ pub mod history;
 pub mod joins;
 pub mod links;
 pub mod ops;
+pub mod pr_names;
 pub mod render;
+pub mod replay;
 pub mod resolve;
 pub mod runs;
 pub mod scan;

@@ -1,0 +1,17 @@
+{
+  "url": "https://example.test/owner/repo/pull/15",
+  "node_id": "demo.app.cache",
+  "status": "open",
+  "merged_at": null,
+  "head": "abc15",
+  "files": [
+    {
+      "sha": "0f0f0f",
+      "filename": "core/src/cache.rs",
+      "status": "modified",
+      "additions": 0,
+      "deletions": 0,
+      "changes": 0
+    }
+  ]
+}

@@ -209,7 +209,7 @@ fn row_fields(
     Some(row)
 }
 
-/// `held_by`, `open_joins`, `ahead_of` and its wording, each only when there is
+/// `held_by`, `open_joins`, `pr_warnings`, `ahead_of` and its wording, each only when there is
 /// something.
 fn insert_waits(row: &mut Map<String, Value>, tree: &Tree, c: &NodeComputed) {
     if !c.held_by.is_empty() {
@@ -217,6 +217,9 @@ fn insert_waits(row: &mut Map<String, Value>, tree: &Tree, c: &NodeComputed) {
     }
     if !c.open_joins.is_empty() {
         row.insert("open_joins".into(), to_value(&c.open_joins));
+    }
+    if !c.pr_warnings.is_empty() {
+        row.insert("pr_warnings".into(), to_value(&c.pr_warnings));
     }
     if c.ahead_of.is_empty() {
         return;

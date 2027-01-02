@@ -54,6 +54,44 @@ An answered join opens again when a side's approach changes or a new side appear
 
 If a join needs a task of its own, create it with `for_join` set to the join's key. A plan may have one such task for every 20 tasks, and always one.
 
+## Built against planned
+
+Tasks also add things they never declared. `lambert.joins` therefore compares the names each linked pull request **adds** with the plan and with the other pull requests of the same plan, and lists what it finds under `pr_warnings`. It only warns: no warning changes a status or holds a task.
+
+The host supplies the names through `LinkSources::pr_names`, which, like `pr`, must not reach the network: it reads a pull request's changed files with `pr_names::read`, caches the result with the commit it was read from, and answers from that cache. `View::pr_urls_to_check` says which pull requests to read, open ones first. A host that does not supply the method has every pull request not checked.
+
+Only added lines of Rust and Swift are read for names, by word rules, not by parsing:
+
+| Kind | What counts |
+|---|---|
+| type | declared at the margin, and `pub` (Rust) or not private (Swift). Not an `extension` or `impl` |
+| function | a free function at the margin; in Rust, only a `pub` one |
+| file | a file that was added |
+| UI string | a Swift text literal of three words or more, unless given to a call that traps, asserts, prints or logs |
+| setting | a key read by `@AppStorage`, `UserDefaults` or `env::var` (but not `HOME`, `PATH`, `CARGO_*` and the like), or a new top-level key of a `.toml` file |
+
+A name the same pull request also removes is a move. Test code, lock files and generated files are skipped; under an added `#[cfg(test)]`, only the item it covers is. Where a patch does not show enough (the end of such an item, the end of a string, the table of a `.toml` key), the pull request is read only in part.
+
+| Warning | Means | Answer |
+|---|---|---|
+| `planned_elsewhere` | a pull request adds a name another task lists in `creates` (in an older plan, `changes`, and only when exactly one other task lists it) | `separate`, with `reason` |
+| `added_twice` | pull requests of two tasks add the same name | `separate`, with `reason` |
+| `never_appeared` | a code name in a task's `creates` (prose and file paths are not judged) is on no added line of its pull requests | `dropped`, with `reason` |
+
+Names are compared only within one plan and one language. A function counts only if its name has two words or more (`load_archive`, not `run`). The first two warnings are one for each pair of tasks, however many names they share, except that a name added by three or more tasks is one warning of its own, listing them all. An answer is stored like a join's, and stops counting when a task's approach changes or the warning gains a name. An unanswered warning puts `pr_warning` in the attention of the tasks whose open or merged pull requests it is about, and of the goals above them. A new type or setting that nobody declared and nobody else adds is only information.
+
+`View::pr_checks` gives each linked pull request as `not_checked` (with why), `clean` or `warnings`, with the commit the answer was made for and the open joins on its task. A pull request read only in part is never `clean`, and neither is one that was not compared: its node has no readable plan above it, or it is linked only to goals.
+
+### Replay
+
+To see how the checks do on a finished plan before relying on them:
+
+```sh
+cargo run -p lambert-core --example replay -- <root> <facts-dir> [--goal <node_id>] [--json]
+```
+
+`<root>` holds a copy of the plan tree and `<facts-dir>` one JSON file for each pull request; `crates/lambert-core/src/replay.rs` says how to make them. It writes to neither. It lists the node files it could not read and counts the pull requests they affect.
+
 ## Backfill
 
 `lambert.backfill` turns PRDs that have no front matter into unframed root nodes, in three steps. **Propose** (`{}`) is read-only: it returns the front matter it would give each file, with the evidence for every value, and lists files that already have front matter under `skipped`. Review it. **Apply** (`{ "apply": true, "overrides": { "<node_id>": { "<field>": <value> } } }`) writes the proposals plus your overrides by prepending a front-matter block, and returns a `backfill_id`. **Undo** (`{ "undo": "<backfill_id>" }`) restores the exact prior bytes of every file the backfill wrote, and leaves alone any file edited since. The undo data lives under `<state_dir>/backfills/<id>/` and is written before the first file is touched.

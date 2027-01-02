@@ -2,6 +2,8 @@
 //! answer to one of them.
 //!
 //! What a join is and whether it is open are worked out by [`crate::joins`].
+//! The warnings about what pull requests added, from [`crate::built`], are
+//! listed and answered here too.
 //! An answer is one more entry in `joins` on the lowest goal above all the
 //! sides, written with any `after` edits it asks for as one [`Changeset`].
 
@@ -13,6 +15,7 @@ use serde_json::{json, Value};
 
 use super::{refused_after, target, OpContext, ToolError};
 use crate::approach::{stamp_now, stamp_yaml};
+use crate::built::{CheckState, Warning};
 use crate::editor::YamlOut;
 use crate::engine::{set_updated_today, Engine, View};
 use crate::history::HistoryEntry;
@@ -21,7 +24,7 @@ use crate::joins::{
     BusyFile, Join, JoinKind, JoinState,
 };
 use crate::schema::{Grain, JoinAnswer, JoinAnswerKind, Node, Status};
-use crate::sources::LinkSources;
+use crate::sources::{LinkSources, PrStatus};
 use crate::status::latest_job;
 use crate::tree::Tree;
 use crate::write::{Changeset, FileOp, KeyEdit};
@@ -129,6 +132,30 @@ fn busy_files_of<'a>(view: &'a View, goal_id: &str) -> Vec<&'a BusyFile> {
     all.iter().filter(touches).collect()
 }
 
+/// The pull request warnings with a task within the goal.
+fn warnings_of<'a>(view: &'a View, goal_id: &str) -> Vec<&'a Warning> {
+    let here = within(view, goal_id);
+    let touches = |w: &&Warning| w.tasks.iter().any(|t| here.contains(t.as_str()));
+    view.built().warnings.iter().filter(touches).collect()
+}
+
+/// The pull requests within the goal that were not checked. One closed without
+/// merging is not counted: there is nothing of it to check.
+fn prs_not_checked(view: &View, goal_id: &str) -> usize {
+    let urls: HashSet<&str> = within(view, goal_id)
+        .into_iter()
+        .filter_map(|id| view.links().node(id))
+        .flat_map(|l| &l.prs)
+        .filter(|p| p.status != PrStatus::Closed)
+        .map(|p| p.url.as_str())
+        .collect();
+    let is_unchecked = |url: &&str| {
+        let check = view.pr_checks().get(*url);
+        check.is_some_and(|c| c.state == CheckState::NotChecked)
+    };
+    urls.into_iter().filter(is_unchecked).count()
+}
+
 fn report(view: &View, goal_id: &str, include_answered: bool) -> Value {
     let joins = joins_of(view, goal_id);
     let busy = busy_files_of(view, goal_id);
@@ -148,11 +175,17 @@ fn report(view: &View, goal_id: &str, include_answered: bool) -> Value {
             .filter(|b| shown(b.state))
             .map(|b| busy_json(goal_id, b))
             .collect::<Vec<_>>(),
+        "pr_warnings": warnings_of(view, goal_id)
+            .into_iter()
+            .filter(|w| shown(w.state))
+            .map(|w| warning_json(goal_id, w))
+            .collect::<Vec<_>>(),
         "counts": {
             "open": joins.iter().filter(is_live).count(),
             "answered": count(|s| s == JoinState::Answered),
             "not_known_yet": count(|s| s == JoinState::NotKnownYet),
             "extra_tasks": { "used": used, "limit": limit },
+            "prs_not_checked": prs_not_checked(view, goal_id),
         },
     })
 }
@@ -196,6 +229,29 @@ fn insert_answer(
     if !answered {
         out["settle"] = settle();
     }
+}
+
+fn warning_json(goal_id: &str, warning: &Warning) -> Value {
+    let mut out = json!({
+        "key": warning.key,
+        "kind": warning.kind,
+        "state": warning.state,
+        "tasks": warning.tasks,
+        "prs": warning.prs,
+        "names": warning.names,
+        "line": warning.line,
+    });
+    insert_answer(&mut out, warning.state, warning.answer.as_ref(), || {
+        json!({
+            "tool": SETTLE,
+            "args": {
+                "node_id": goal_id,
+                "join": warning.key,
+                "answer": warning.settled_by(),
+            },
+        })
+    });
+    out
 }
 
 fn is_done(view: &View, id: &str) -> bool {
@@ -280,8 +336,8 @@ impl Request {
         let answer: JoinAnswerKind =
             serde_json::from_value(args["answer"].clone()).map_err(|_| {
                 invalid(format!(
-                    "`answer` must be owner, first, separate, same_thing, order or side_by_side, \
-                     not {}",
+                    "`answer` must be owner, first, separate, same_thing, order, side_by_side or \
+                     dropped, not {}",
                     args["answer"]
                 ))
             })?;
@@ -322,7 +378,9 @@ impl Request {
         match self.answer {
             JoinAnswerKind::Owner if self.owner.is_none() => return needs("owner"),
             JoinAnswerKind::First if self.first.is_none() => return needs("first"),
-            JoinAnswerKind::Separate | JoinAnswerKind::SideBySide if self.reason.is_none() => {
+            JoinAnswerKind::Separate | JoinAnswerKind::SideBySide | JoinAnswerKind::Dropped
+                if self.reason.is_none() =>
+            {
                 return needs("reason")
             }
             _ => {}
@@ -458,6 +516,12 @@ fn subject(
     request: &Request,
 ) -> Result<(Subject, Vec<(String, String)>), ToolError> {
     let key = request.join.as_deref();
+    if let Some(warning) = warnings_of(view, goal_id)
+        .into_iter()
+        .find(|w| Some(w.key.as_str()) == key)
+    {
+        return warning_subject(request, warning).map(|s| (s, Vec::new()));
+    }
     if let Some(busy) = busy_files_of(view, goal_id)
         .into_iter()
         .find(|b| Some(b.key.as_str()) == key)
@@ -559,8 +623,26 @@ fn subject(
     }
 }
 
+/// A warning takes the one answer that settles its kind.
+fn warning_subject(request: &Request, warning: &Warning) -> Result<Subject, ToolError> {
+    if request.answer != warning.settled_by() {
+        return Err(invalid(format!(
+            "the answer `{}` does not fit {}, which takes {}",
+            tag(&request.answer),
+            warning.key,
+            tag(&warning.settled_by())
+        )));
+    }
+    Ok(Subject {
+        key: warning.key.clone(),
+        names: warning.names.iter().map(|n| n.stored()).collect(),
+        sides: warning.tasks.clone(),
+    })
+}
+
 fn check_fits(request: &Request, busy: bool) -> Result<(), ToolError> {
-    if is_about_order(request.answer) == busy {
+    let is_dropped = request.answer == JoinAnswerKind::Dropped;
+    if is_about_order(request.answer) == busy && !is_dropped {
         return Ok(());
     }
     Err(invalid(format!(

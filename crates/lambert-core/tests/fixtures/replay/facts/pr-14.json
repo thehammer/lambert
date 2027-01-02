@@ -1,0 +1,18 @@
+{
+  "url": "https://example.test/owner/repo/pull/14",
+  "node_id": "demo.app.screen",
+  "status": "open",
+  "merged_at": null,
+  "head": "abc14",
+  "files": [
+    {
+      "sha": "0f0f0f",
+      "filename": "app/Sources/RouteStop.swift",
+      "status": "added",
+      "additions": 1,
+      "deletions": 0,
+      "changes": 1,
+      "patch": "@@ -0,0 +1,1 @@\n+struct RouteStop {}"
+    }
+  ]
+}

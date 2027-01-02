@@ -57,6 +57,9 @@ pub enum Reason {
     UnresolvedConflict,
     /// A join with no answer yet, or a busy file with a proposed order.
     OpenJoin,
+    /// A warning with no answer about what an open or merged pull request
+    /// added. See [`crate::built`].
+    PrWarning,
     ApproachChangedUpstream,
     Stale,
     StatusDrift,
@@ -124,6 +127,9 @@ pub struct NodeComputed {
     /// the open links it is still to make that hold no task, and the busy files
     /// among its tasks.
     pub open_joins: Vec<OpenJoin>,
+    /// The warnings with no answer about the node's open or merged pull
+    /// requests, by key. They hold nothing and change no status.
+    pub pr_warnings: Vec<OpenJoin>,
     /// Tasks ready or in progress only: the unfinished entries, awaited by a
     /// goal above, that it is ahead of.
     pub ahead_of: Vec<String>,
@@ -153,6 +159,16 @@ pub struct Computed {
 }
 
 impl Computed {
+    /// Show `warning` on a node. [`compute`] has no pull request names, so the
+    /// engine adds these after it.
+    pub(crate) fn add_pr_warning(&mut self, node_id: &str, warning: OpenJoin) {
+        if let Some(node) = self.nodes.get_mut(node_id) {
+            if !node.pr_warnings.contains(&warning) {
+                node.pr_warnings.push(warning);
+            }
+        }
+    }
+
     pub fn node(&self, node_id: &str) -> Option<&NodeComputed> {
         self.nodes.get(node_id)
     }
@@ -351,6 +367,7 @@ fn node_computed(
         blocked_on,
         held_by: Vec::new(),
         open_joins: Vec::new(),
+        pr_warnings: Vec::new(),
         ahead_of: Vec::new(),
         progress: framed.then(|| Progress {
             done: tasks_with(Status::Done),

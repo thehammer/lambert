@@ -398,7 +398,8 @@ fn join_settle() -> Value {
                 "type": "string",
                 "description": "owner (needs `owner`), first (needs `first`), separate (needs `reason`), \
                     same_thing (needs `names` and `tasks`), or, for a busy file, order or \
-                    side_by_side (needs `reason`).",
+                    side_by_side (needs `reason`). A pull request warning takes separate, or, \
+                    for a name that never appeared, dropped (both need `reason`).",
             },
             "owner": { "type": "string", "description": "The task that makes or connects it." },
             "first": { "type": "string", "description": "The task the others wait for." },

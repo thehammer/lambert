@@ -1,0 +1,18 @@
+{
+  "url": "https://example.test/owner/repo/pull/11",
+  "node_id": "demo.routes.window",
+  "status": "merged",
+  "merged_at": "2026-12-20T15:00:00Z",
+  "head": "abc11",
+  "files": [
+    {
+      "sha": "0f0f0f",
+      "filename": "core/src/window.rs",
+      "status": "added",
+      "additions": 3,
+      "deletions": 0,
+      "changes": 3,
+      "patch": "@@ -0,0 +1,3 @@\n+pub struct DeliveryWindow {\n+    pub opens_at: u32,\n+}"
+    }
+  ]
+}
