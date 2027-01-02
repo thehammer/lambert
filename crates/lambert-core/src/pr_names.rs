@@ -184,22 +184,38 @@ struct Reading {
     names: Vec<PrName>,
     words: BTreeSet<String>,
     too_many_words: bool,
+    /// Why a file with a patch was still not all made out.
+    unsure: Vec<String>,
     /// `(kind, language, name)` of what removed lines had.
     removed: HashSet<(NameKind, String, String)>,
 }
 
-/// What the added lines of one file's patch have.
+/// Where a `.toml` line stands.
+#[derive(Clone, Copy, PartialEq)]
+enum Table {
+    /// Above every table header, where a key is top-level.
+    Top,
+    Under,
+    /// The hunk starts further down and shows no header.
+    Unknown,
+}
+
+/// What the new side of one file's patch has.
 struct FileReading<'a> {
     path: &'a str,
     language: String,
     /// A `.toml` file whose top-level keys are settings.
     is_toml: bool,
-    /// Whether a `.toml` line is under a table header, and so not top-level.
-    in_table: bool,
+    table: Table,
     names: Vec<PrName>,
     words: Vec<String>,
     /// Set once the rest of the added lines are test code.
     rest_is_test: bool,
+    /// The item under `#[cfg(test)]` whose end has not been reached.
+    test_item: Option<TestItem>,
+    calls: Calls,
+    /// Why not all of the file could be made out.
+    unsure: BTreeSet<&'static str>,
 }
 
 impl<'a> FileReading<'a> {
@@ -209,10 +225,36 @@ impl<'a> FileReading<'a> {
             path,
             is_toml: language == "toml" && file_name(path) != "Cargo.toml",
             language,
-            in_table: false,
+            table: Table::Unknown,
             names: Vec::new(),
             words: Vec::new(),
             rest_is_test: false,
+            test_item: None,
+            calls: Calls::default(),
+            unsure: BTreeSet::new(),
+        }
+    }
+
+    /// `start` is the first line of the hunk's new side, `context` the text
+    /// after its `@@` header.
+    fn start_hunk(&mut self, start: usize, context: &str) {
+        self.table = match () {
+            _ if context.starts_with('[') => Table::Under,
+            _ if start <= 1 => Table::Top,
+            _ => Table::Unknown,
+        };
+        self.calls = Calls::default();
+    }
+
+    /// Note what the hunk left unfinished: nothing is carried to the next one.
+    fn end_hunk(&mut self, new_side: &Lexer) {
+        if self.test_item.take().is_some() {
+            self.unsure
+                .insert("the end of a `#[cfg(test)]` item is not shown");
+        }
+        if matches!(new_side.open, Open::Text { .. }) {
+            self.unsure
+                .insert("a string is still open at the end of a hunk");
         }
     }
 
@@ -225,20 +267,56 @@ impl<'a> FileReading<'a> {
         });
     }
 
-    /// Read one added line: `text` as the patch has it, `line` as lexed.
-    fn added_line(&mut self, text: &str, line: &Line) {
+    /// Read one line of the new side: `text` as the patch has it, `line` as
+    /// lexed. Only an added line gives anything; an unchanged one is followed
+    /// to see where test items and calls end.
+    fn new_line(&mut self, text: &str, line: &Line, added: bool) {
+        if self.is_toml && !line.started_inside && text.starts_with('[') {
+            self.table = Table::Under;
+        }
         if self.rest_is_test {
             return;
         }
-        if self.language == "rust" && !line.started_inside && is_test_attribute(&line.code) {
-            self.rest_is_test = true;
+        if let Some(item) = &mut self.test_item {
+            if item.ends_in(&line.code) {
+                self.test_item = None;
+            }
             return;
         }
+        if added && self.language == "rust" && !line.started_inside {
+            // The whole file.
+            if line.code.starts_with("#![cfg(test)]") {
+                self.rest_is_test = true;
+                return;
+            }
+            if line.code.starts_with("#[cfg(test)]") {
+                let mut item = TestItem::default();
+                if !item.ends_in(&line.code) {
+                    self.test_item = Some(item);
+                }
+                return;
+            }
+        }
+        let quiet = self.calls.follow(&line.code);
+        if added {
+            self.added_line(text, line, &quiet);
+        }
+    }
+
+    /// `quiet` says of each literal of the line whether no user reads it.
+    fn added_line(&mut self, text: &str, line: &Line, quiet: &[bool]) {
         self.words.extend(words(text).map(str::to_string));
         if self.is_toml {
-            if !self.in_table && !line.started_inside {
+            if !line.started_inside {
                 if let Some(key) = toml_key(text) {
-                    self.name(NameKind::Setting, key);
+                    match self.table {
+                        Table::Top => self.name(NameKind::Setting, key),
+                        Table::Under => {}
+                        Table::Unknown => {
+                            self.unsure
+                                .insert("a key was added where its table is not shown");
+                        }
+                    }
                 }
             }
             return;
@@ -255,8 +333,10 @@ impl<'a> FileReading<'a> {
             self.name(NameKind::Setting, key);
         }
         if self.language == "swift" {
-            for literal in line.literals.iter().filter(|l| is_ui_text(l)) {
-                self.name(NameKind::UiString, literal);
+            for (i, literal) in line.literals.iter().enumerate() {
+                if quiet.get(i) != Some(&true) && is_ui_text(literal) {
+                    self.name(NameKind::UiString, literal);
+                }
             }
         }
     }
@@ -270,14 +350,19 @@ impl Reading {
         let mut old_side = Lexer::new(&here.language);
         let mut line_number = 0usize;
         let mut generated = false;
+        // The last line of the new side that had any code.
+        let mut previous = String::new();
 
-        for raw in patch.lines() {
+        let lines: Vec<&str> = patch.lines().collect();
+        for (at, raw) in lines.iter().enumerate() {
             if raw.starts_with("@@") {
+                here.end_hunk(&new_side);
                 new_side = Lexer::new(&here.language);
                 old_side = Lexer::new(&here.language);
                 let (start, context) = hunk_header(raw);
                 line_number = start;
-                here.in_table = context.starts_with('[');
+                here.start_hunk(start, context);
+                previous.clear();
                 continue;
             }
             let mut chars = raw.chars();
@@ -291,6 +376,17 @@ impl Reading {
                 }
                 '+' => {}
                 ' ' => {
+                    // A hunk may start inside a string, and then shows its
+                    // closing delimiter as if it opened one.
+                    if matches!(new_side.open, Open::Nothing)
+                        && !previous.ends_with(['=', '('])
+                        && is_before_added_declaration(&here.language, &lines[at + 1..])
+                    {
+                        if let Some(open) = lone_closing(&here.language, text) {
+                            new_side.open = open;
+                            old_side.open = open;
+                        }
+                    }
                     old_side.line(text);
                 }
                 _ => continue,
@@ -301,13 +397,12 @@ impl Reading {
             }
             line_number += 1;
             let line = new_side.line(text);
-            if here.is_toml && !line.started_inside && text.starts_with('[') {
-                here.in_table = true;
-            }
-            if mark == '+' {
-                here.added_line(text, &line);
+            here.new_line(text, &line, mark == '+');
+            if !line.code.trim().is_empty() {
+                previous = line.code.trim_end().to_string();
             }
         }
+        here.end_hunk(&new_side);
 
         if !generated {
             self.keep(file.status, here);
@@ -325,6 +420,9 @@ impl Reading {
             });
         }
         self.names.extend(here.names);
+        let path = here.path;
+        self.unsure
+            .extend(here.unsure.iter().map(|why| format!("{path}: {why}")));
         for word in here.words {
             if self.words.len() < MAX_ADDED_WORDS {
                 self.words.insert(word);
@@ -379,6 +477,12 @@ impl Reading {
                 n => format!("{first} and {} more files came with no patch", n - 1),
             });
         }
+        if let Some(first) = self.unsure.first() {
+            why.push(match self.unsure.len() {
+                1 => first.clone(),
+                n => format!("{first} (and {} more such places)", n - 1),
+            });
+        }
         if self.too_many_words {
             why.push(format!("more than {MAX_ADDED_WORDS} words were added"));
         }
@@ -422,9 +526,176 @@ pub(crate) fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|w| w.starts_with(|c: char| c.is_alphabetic() || c == '_'))
 }
 
-/// `#[cfg(test)]` on an item at the top level, or for the whole file.
-fn is_test_attribute(code: &str) -> bool {
-    code.starts_with("#[cfg(test)]") || code.starts_with("#![cfg(test)]")
+/// Follows one Rust item to its end: a `;` outside every bracket, or the `}`
+/// that closes its body. `code` has no comments or strings.
+#[derive(Default)]
+struct TestItem {
+    depth: i32,
+}
+
+impl TestItem {
+    fn ends_in(&mut self, code: &str) -> bool {
+        for c in code.chars() {
+            match c {
+                '(' | '[' | '{' => self.depth += 1,
+                ')' | ']' => self.depth -= 1,
+                '}' => {
+                    self.depth -= 1;
+                    if self.depth <= 0 {
+                        return true;
+                    }
+                }
+                ';' if self.depth == 0 => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+/// The calls open on the new side of a hunk.
+#[derive(Default)]
+struct Calls {
+    /// For each open `(`, whether its call takes text that no user reads.
+    open: Vec<bool>,
+    /// The last line with code, which a line starting `.` goes on from.
+    previous: String,
+}
+
+impl Calls {
+    /// Follow one line, and say of each literal on it whether it is given to a
+    /// call that traps, asserts, prints or logs.
+    fn follow(&mut self, code: &str) -> Vec<bool> {
+        let mut literals = Vec::new();
+        for (at, c) in code.char_indices() {
+            match c {
+                '(' => {
+                    let mut before = code[..at].trim_start().to_string();
+                    if before.starts_with('.') {
+                        before.insert_str(0, &self.previous);
+                    }
+                    self.open.push(is_quiet_call(&before));
+                }
+                ')' => {
+                    self.open.pop();
+                }
+                LITERAL => literals.push(self.open.contains(&true)),
+                _ => {}
+            }
+        }
+        if !code.trim().is_empty() {
+            self.previous = code.trim().to_string();
+        }
+        literals
+    }
+}
+
+/// `text` without the identifier it ends with, and that identifier.
+fn split_last_word(text: &str) -> (&str, &str) {
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_alphanumeric() || *c == '_')
+        .last()
+        .map_or(text.len(), |(i, _)| i);
+    text.split_at(start)
+}
+
+/// `text` without the `?`, `!` and `(…)` it ends with.
+fn without_suffixes(mut text: &str) -> &str {
+    loop {
+        text = text.trim_end_matches(['?', '!']);
+        if !text.ends_with(')') {
+            return text;
+        }
+        let mut depth = 0;
+        let opening = text.char_indices().rev().find(|&(_, c)| {
+            depth += match c {
+                ')' => 1,
+                '(' => -1,
+                _ => 0,
+            };
+            depth == 0
+        });
+        text = &text[..opening.map_or(0, |(i, _)| i)];
+    }
+}
+
+/// Whether the call whose `(` follows `before` takes text for a developer.
+fn is_quiet_call(before: &str) -> bool {
+    let (mut rest, name) = split_last_word(before.trim_end());
+    match name {
+        "fatalError"
+        | "precondition"
+        | "preconditionFailure"
+        | "assert"
+        | "assertionFailure"
+        | "print"
+        | "debugPrint"
+        | "NSLog"
+        | "os_log"
+        | "log" => true,
+        // A level is logging only on a logger: any part of what it is called
+        // on, as in `Self.log.error` or `Logger(…).debug`.
+        "trace" | "debug" | "info" | "notice" | "warning" | "error" | "critical" | "fault" => {
+            while let Some(receiver) = rest.trim_end().strip_suffix('.') {
+                let (before_it, word) = split_last_word(without_suffixes(receiver));
+                if is_logger(word) {
+                    return true;
+                }
+                rest = before_it;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// `log`, `logger`, `appLog`, `Logger`: but not `dialog`.
+fn is_logger(word: &str) -> bool {
+    matches!(word, "log" | "logger" | "LOG")
+        || ["Log", "Logger", "_log", "_logger"]
+            .iter()
+            .any(|end| word.ends_with(end))
+}
+
+/// What is open before a line that only closes a string: `"""`, `"#;`, `";`.
+fn lone_closing(language: &str, text: &str) -> Option<Open> {
+    let text = text.trim();
+    let quotes = text.chars().take_while(|&c| c == '"').count();
+    let after = &text[quotes..];
+    let hashes = after.chars().take_while(|&c| c == '#').count();
+    let is_lone = after[hashes..]
+        .chars()
+        .all(|c| matches!(c, ';' | ',' | ')' | ']' | '}'));
+    let fits = match language {
+        "rust" => quotes == 1,
+        "swift" => quotes == 3,
+        _ => false,
+    };
+    (fits && is_lone).then_some(Open::Text {
+        hashes,
+        triple: quotes == 3,
+        raw: language == "rust" && hashes > 0,
+    })
+}
+
+/// Whether the next code of the hunk's new side is an added declaration. Blank
+/// lines, comments and attributes on their own are looked past.
+fn is_before_added_declaration(language: &str, rest: &[&str]) -> bool {
+    for raw in rest.iter().take_while(|l| !l.starts_with("@@")) {
+        if raw.starts_with('-') {
+            continue;
+        }
+        let code = raw.get(1..).unwrap_or_default().trim();
+        if declaration(language, code).is_some() {
+            return raw.starts_with('+');
+        }
+        if !(code.is_empty() || ["//", "#[", "@"].iter().any(|s| code.starts_with(s))) {
+            return false;
+        }
+    }
+    false
 }
 
 /// The key a `.toml` line sets, if it starts at the margin.
@@ -469,10 +740,24 @@ fn setting_keys<'a>(language: &str, line: &'a Line) -> Vec<&'a str> {
             // Which literal of the line this is.
             let index = line.code[..at].matches(LITERAL).count();
             let key = line.literals.get(index).map(String::as_str);
-            keys.extend(key.filter(|k| !k.is_empty() && !k.contains(char::is_whitespace)));
+            keys.extend(key.filter(|k| {
+                !k.is_empty()
+                    && !k.contains(char::is_whitespace)
+                    && !(language == "rust" && is_ambient_variable(k))
+            }));
         }
     }
     keys
+}
+
+/// An environment variable the system or the toolchain sets, which is no
+/// setting of the program's own.
+fn is_ambient_variable(name: &str) -> bool {
+    matches!(
+        name,
+        "HOME" | "PATH" | "USER" | "SHELL" | "TZ" | "TMPDIR" | "LANG" | "CI" | "RUST_LOG"
+    ) || name.starts_with("CARGO_")
+        || name.starts_with("XDG_")
 }
 
 // ---------------------------------------------------------------------------

@@ -67,20 +67,20 @@ Only added lines of Rust and Swift are read for names, by word rules, not by par
 | type | declared at the margin, and `pub` (Rust) or not private (Swift). Not an `extension` or `impl` |
 | function | a free function at the margin; in Rust, only a `pub` one |
 | file | a file that was added |
-| UI string | a Swift text literal of three words or more |
-| setting | a key read by `@AppStorage`, `UserDefaults` or `env::var`, or a new top-level key of a `.toml` file |
+| UI string | a Swift text literal of three words or more, unless given to a call that traps, asserts, prints or logs |
+| setting | a key read by `@AppStorage`, `UserDefaults` or `env::var` (but not `HOME`, `PATH`, `CARGO_*` and the like), or a new top-level key of a `.toml` file |
 
-A name the same pull request also removes is a move. Test code, lock files and generated files are skipped.
+A name the same pull request also removes is a move. Test code, lock files and generated files are skipped; under an added `#[cfg(test)]`, only the item it covers is. Where a patch does not show enough (the end of such an item, the end of a string, the table of a `.toml` key), the pull request is read only in part.
 
 | Warning | Means | Answer |
 |---|---|---|
-| `planned_elsewhere` | a pull request adds a name another task lists in `creates` (in an older plan, `changes`) | `separate`, with `reason` |
+| `planned_elsewhere` | a pull request adds a name another task lists in `creates` (in an older plan, `changes`, and only when exactly one other task lists it) | `separate`, with `reason` |
 | `added_twice` | pull requests of two tasks add the same name | `separate`, with `reason` |
-| `never_appeared` | a name in a task's `creates` is on no added line of its pull requests | `dropped`, with `reason` |
+| `never_appeared` | a code name in a task's `creates` (prose and file paths are not judged) is on no added line of its pull requests | `dropped`, with `reason` |
 
-Names are compared only within one plan and one language. A function counts only if its name has two words or more (`load_archive`, not `run`). The first two warnings are one for each pair of tasks, however many names they share. An answer is stored like a join's, and stops counting when a task's approach changes or the warning gains a name. An unanswered warning puts `pr_warning` in the attention of the tasks whose open or merged pull requests it is about, and of the goals above them. A new type or setting that nobody declared and nobody else adds is only information.
+Names are compared only within one plan and one language. A function counts only if its name has two words or more (`load_archive`, not `run`). The first two warnings are one for each pair of tasks, however many names they share, except that a name added by three or more tasks is one warning of its own, listing them all. An answer is stored like a join's, and stops counting when a task's approach changes or the warning gains a name. An unanswered warning puts `pr_warning` in the attention of the tasks whose open or merged pull requests it is about, and of the goals above them. A new type or setting that nobody declared and nobody else adds is only information.
 
-`View::pr_checks` gives each linked pull request as `not_checked` (with why), `clean` or `warnings`, with the commit the answer was made for and the open joins on its task. A pull request read only in part is never `clean`.
+`View::pr_checks` gives each linked pull request as `not_checked` (with why), `clean` or `warnings`, with the commit the answer was made for and the open joins on its task. A pull request read only in part is never `clean`, and neither is one that was not compared: its node has no readable plan above it, or it is linked only to goals.
 
 ### Replay
 
@@ -90,7 +90,7 @@ To see how the checks do on a finished plan before relying on them:
 cargo run -p lambert-core --example replay -- <root> <facts-dir> [--goal <node_id>] [--json]
 ```
 
-`<root>` holds a copy of the plan tree and `<facts-dir>` one JSON file for each pull request; `crates/lambert-core/src/replay.rs` says how to make them. It writes to neither.
+`<root>` holds a copy of the plan tree and `<facts-dir>` one JSON file for each pull request; `crates/lambert-core/src/replay.rs` says how to make them. It writes to neither. It lists the node files it could not read and counts the pull requests they affect.
 
 ## Backfill
 

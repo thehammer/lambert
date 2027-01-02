@@ -63,14 +63,24 @@ fn node_text(id: &str, grain: &str, rest: &str) -> String {
 }
 
 fn plan(tasks: &[T]) -> Tree {
+    damaged_plan(tasks, None)
+}
+
+/// The plan of `tasks`, with one node file then removed (`None`) or replaced by
+/// other text.
+fn damaged_plan(tasks: &[T], damage: Option<(&str, Option<&str>)>) -> Tree {
     let dir = tempfile::tempdir().unwrap();
-    let write = |id: &str, text: String| {
+    let path_of = |id: &str| {
         let folder = match id.split_once('.') {
             Some((root, _)) => dir.path().join(".claude/lambert/nodes").join(root),
             None => dir.path().join("docs/prds"),
         };
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join(format!("{id}.md")), text).unwrap();
+        folder.join(format!("{id}.md"))
+    };
+    let write = |id: &str, text: String| {
+        let path = path_of(id);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     };
     for t in tasks {
         let mut above = t.id.as_str();
@@ -88,8 +98,15 @@ fn plan(tasks: &[T]) -> Tree {
         );
         write(&t.id, node_text(&t.id, "task", &approach));
     }
+    match damage {
+        Some((id, Some(text))) => write(id, text.to_string()),
+        Some((id, None)) => fs::remove_file(path_of(id)).unwrap(),
+        None => {}
+    }
     let snap = Repository::new(dir.path().to_path_buf()).scan();
-    assert!(snap.unregistered.is_empty(), "{:?}", snap.unregistered);
+    if damage.is_none() {
+        assert!(snap.unregistered.is_empty(), "{:?}", snap.unregistered);
+    }
     Tree::build(&snap)
 }
 
@@ -862,4 +879,292 @@ fn a_created_file_name_is_not_looked_for_as_a_word() {
     let tree = plan(&[ledger().creates(&["shelf.toml", "ShelfView.swift"])]);
 
     quiet(&run(&tree, &[pr(LEDGER, 1, nothing())]));
+}
+
+// ---------------------------------------------------------------------------
+// A PR that was compared with nothing is never clean
+// ---------------------------------------------------------------------------
+
+#[track_caller]
+fn assert_not_checked(built: &Built, number: u32, what: &str) {
+    let check = check_of(built, number);
+    assert!(
+        matches!(check.state, CheckState::NotChecked),
+        "{what}: PR {number} is {:?}",
+        check.state
+    );
+    assert!(
+        check.why.as_deref().is_some_and(|w| !w.is_empty()),
+        "{what}: PR {number} says no why"
+    );
+}
+
+/// Both tasks' PRs added `Ledger`, which would be a warning had they been
+/// compared.
+fn assert_cut_off_from_the_root(damage: (&str, Option<&str>), what: &str) {
+    let report = "demo.app.report";
+    let tree = damaged_plan(&[ledger(), task(report, "src/report.rs")], Some(damage));
+
+    let built = run(
+        &tree,
+        &[
+            pr(LEDGER, 1, ledger_type("src/ledger.rs")),
+            pr(report, 2, ledger_type("src/report.rs")),
+        ],
+    );
+
+    quiet(&built);
+    assert_not_checked(&built, 1, what);
+    assert_not_checked(&built, 2, what);
+}
+
+#[test]
+fn a_pr_of_a_task_with_a_parent_node_file_missing_is_not_checked_and_says_why() {
+    assert_cut_off_from_the_root(("demo.app", None), "the task's goal is missing");
+    assert_cut_off_from_the_root(("demo", None), "the root is missing");
+}
+
+#[test]
+fn a_pr_of_a_task_with_a_parent_node_file_that_does_not_parse_is_not_checked_and_says_why() {
+    let broken = Some("no front matter here\n");
+    assert_cut_off_from_the_root(("demo.app", broken), "the task's goal is broken");
+    assert_cut_off_from_the_root(("demo", broken), "the root is broken");
+}
+
+#[test]
+fn a_pr_linked_only_to_goals_is_not_checked_rather_than_clean() {
+    let tree = plan(&[ledger(), store()]);
+
+    let built = run(
+        &tree,
+        &[
+            pr("demo.app", 1, ledger_type("src/ledger.rs")),
+            pr("demo.app", 2, nothing()),
+            pr("demo.sync", 2, nothing()),
+        ],
+    );
+
+    assert_not_checked(&built, 1, "one goal");
+    assert_not_checked(&built, 2, "two goals");
+}
+
+#[test]
+fn a_pr_linked_to_a_task_as_well_as_a_goal_is_checked_as_the_tasks() {
+    let tree = plan(&[ledger(), store()]);
+
+    for goal in ["demo.app", "demo.sync"] {
+        let built = run(&tree, &[pr(LEDGER, 1, nothing()), pr(goal, 1, nothing())]);
+
+        let check = check_of(&built, 1);
+        assert!(
+            matches!(check.state, CheckState::Clean),
+            "{goal}: {check:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// One name added by three or more tasks
+// ---------------------------------------------------------------------------
+
+const REPORT: &str = "demo.app.report";
+
+fn report() -> T {
+    task(REPORT, "src/report.rs")
+}
+
+#[test]
+fn one_name_added_by_three_tasks_is_one_warning_listing_all_of_them_and_their_prs() {
+    let tree = plan(&[ledger(), store(), report()]);
+
+    let built = run(
+        &tree,
+        &[
+            pr(LEDGER, 1, ledger_type("src/ledger.rs")),
+            pr(STORE, 2, ledger_type("src/store.rs")),
+            pr(REPORT, 3, ledger_type("src/report.rs")),
+            pr(LEDGER, 4, ledger_type("src/ledger.rs")),
+        ],
+    );
+
+    let warning = only(&built);
+    assert!(matches!(warning.kind, WarningKind::AddedTwice));
+    assert_eq!(warning.tasks, [LEDGER, REPORT, STORE]);
+    assert_eq!(
+        numbers(warning),
+        BTreeSet::from([Some(1), Some(2), Some(3), Some(4)])
+    );
+    assert_eq!(named(warning), [some("type", "Ledger")]);
+    let mut files = warning.names[0].files.clone();
+    files.sort();
+    assert_eq!(files, ["src/ledger.rs", "src/report.rs", "src/store.rs"]);
+    assert!(warning.line.contains("Ledger"), "{}", warning.line);
+    assert!(warning.line.chars().count() <= 200, "{}", warning.line);
+    for number in [1, 2, 3, 4] {
+        let check = check_of(&built, number);
+        assert!(matches!(check.state, CheckState::Warnings), "PR {number}");
+        assert_eq!(check.warnings.len(), 1, "PR {number}");
+        assert_eq!(check.warnings[0].key, warning.key);
+    }
+}
+
+#[test]
+fn the_line_of_a_warning_about_many_tasks_still_names_the_name_within_200_characters() {
+    let id = |i: u32| format!("demo.a-rather-long-goal-name-{i}.a-rather-long-task-name-{i}");
+    let file = |i: u32| format!("src/w{i}.rs");
+    let tasks: Vec<T> = (0..12).map(|i| task(&id(i), &file(i))).collect();
+    let tree = plan(&tasks);
+    let prs: Vec<BuiltPr> = (0..12)
+        .map(|i| pr(&id(i), i + 1, ledger_type(&file(i))))
+        .collect();
+
+    let built = run(&tree, &prs);
+
+    let warning = only(&built);
+    assert_eq!(warning.tasks.len(), 12);
+    assert_eq!(warning.prs.len(), 12);
+    assert!(warning.line.contains("Ledger"), "{}", warning.line);
+    assert!(!warning.line.contains('\n'), "{}", warning.line);
+    assert!(warning.line.chars().count() <= 200, "{}", warning.line);
+}
+
+#[test]
+fn a_ui_text_added_by_three_tasks_is_one_warning_whose_line_does_not_quote_it() {
+    let files = ["App/Ledger.swift", "App/Store.swift", "App/Report.swift"];
+    let tree = plan(&[
+        task(LEDGER, files[0]),
+        task(STORE, files[1]),
+        task(REPORT, files[2]),
+    ]);
+    let says = |file: &str| pr_names(vec![a_text("Could not save the shelf", file)]);
+
+    let built = run(
+        &tree,
+        &[
+            pr(LEDGER, 1, says(files[0])),
+            pr(STORE, 2, says(files[1])),
+            pr(REPORT, 3, says(files[2])),
+        ],
+    );
+
+    let warning = only(&built);
+    assert_eq!(warning.tasks, [LEDGER, REPORT, STORE]);
+    let line = warning.line.to_lowercase();
+    assert!(!line.contains("could not save"), "{line}");
+}
+
+#[test]
+fn a_pair_among_three_tasks_that_shares_another_name_has_its_own_warning_for_it() {
+    let tree = plan(&[ledger(), store(), report()]);
+    let both = |file: &str| pr_names(vec![a_type("Ledger", file), a_type("Shelf", file)]);
+
+    let built = run(
+        &tree,
+        &[
+            pr(LEDGER, 1, both("src/ledger.rs")),
+            pr(STORE, 2, both("src/store.rs")),
+            pr(REPORT, 3, ledger_type("src/report.rs")),
+        ],
+    );
+
+    assert_eq!(built.warnings.len(), 2, "{:?}", built.warnings);
+    let of = |tasks: usize| {
+        built
+            .warnings
+            .iter()
+            .find(|w| w.tasks.len() == tasks)
+            .unwrap_or_else(|| panic!("no warning of {tasks} tasks: {:?}", built.warnings))
+    };
+    let (three, two) = (of(3), of(2));
+    assert_eq!(named(three), [some("type", "Ledger")]);
+    assert_eq!(two.tasks, [LEDGER, STORE]);
+    assert_eq!(named(two), [some("type", "Shelf")]);
+    assert_eq!(numbers(two), BTreeSet::from([Some(1), Some(2)]));
+    assert!(matches!(two.kind, WarningKind::AddedTwice));
+    assert_ne!(three.key, two.key);
+    assert_eq!(check_of(&built, 1).warnings.len(), 2);
+    assert_eq!(check_of(&built, 3).warnings.len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// A listed change shared by several tasks is not one task's plan
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_name_two_other_tasks_list_as_a_change_is_not_planned_elsewhere() {
+    let changes = ["Ledger", "SHELF_LIMIT"];
+    let tree = plan(&[
+        ledger(),
+        store().changes(&changes),
+        report().changes(&changes),
+    ]);
+    let names = pr_names(vec![
+        a_type("Ledger", "src/ledger.rs"),
+        added_name(NameKind::Setting, "SHELF_LIMIT", "src/ledger.rs"),
+    ]);
+
+    let built = run(&tree, &[pr(LEDGER, 1, names)]);
+
+    quiet(&built);
+    assert!(matches!(check_of(&built, 1).state, CheckState::Clean));
+}
+
+#[test]
+fn a_name_two_other_tasks_say_they_create_is_still_planned_elsewhere() {
+    let tree = plan(&[
+        ledger(),
+        store().creates(&["Ledger"]),
+        report().creates(&["Ledger"]),
+    ]);
+
+    let built = run(&tree, &[pr(LEDGER, 1, ledger_type("src/ledger.rs"))]);
+
+    assert_eq!(built.warnings.len(), 2, "{:?}", built.warnings);
+    assert!(built
+        .warnings
+        .iter()
+        .all(|w| matches!(w.kind, WarningKind::PlannedElsewhere)));
+}
+
+// ---------------------------------------------------------------------------
+// A created thing described in words is not looked for
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_created_entry_written_as_prose_is_never_called_missing() {
+    let tree = plan(&[ledger().creates(&[
+        "a retry button on the offer screen",
+        "the empty state of the offer list",
+        "retry support for uploads (with backoff)",
+    ])]);
+
+    quiet(&run(&tree, &[pr(LEDGER, 1, nothing())]));
+}
+
+#[test]
+fn a_created_code_name_is_still_looked_for_however_it_is_written() {
+    for declared in [
+        "Ledger",
+        "Store::load_all",
+        "load()",
+        "load_all(ids, limit)",
+        "Cache<K, V>",
+        "Archive.ledger_total",
+    ] {
+        let tree = plan(&[ledger().creates(&[declared])]);
+
+        let built = run(&tree, &[pr(LEDGER, 1, nothing())]);
+
+        assert_eq!(built.warnings.len(), 1, "{declared}: {:?}", built.warnings);
+        assert!(matches!(built.warnings[0].kind, WarningKind::NeverAppeared));
+    }
+}
+
+#[test]
+fn only_the_code_names_of_a_list_that_also_has_prose_are_called_missing() {
+    let tree = plan(&[ledger().creates(&["a retry button on the offer screen", "Ledger"])]);
+
+    let built = run(&tree, &[pr(LEDGER, 1, nothing())]);
+
+    assert_eq!(named(only(&built)), [(None, "Ledger".to_string())]);
 }

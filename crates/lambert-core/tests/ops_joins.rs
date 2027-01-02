@@ -2538,3 +2538,71 @@ fn a_dotted_setting_key_answered_as_separate_is_not_a_pr_warning() {
 
     assert_eq!(pairs(rig.full_report("demo")), 0);
 }
+
+// L6: one name added by three or more tasks
+
+const SHELF_TASK: &str = "demo.cli.shelf";
+const LIST_TASK: &str = "demo.cli.list";
+
+/// [`built`] with two more tasks and their pull requests, 3 and 4.
+fn built_by_four() -> Vec<N> {
+    let mut nodes = built();
+    nodes.push(N::task(SHELF_TASK).pr(3));
+    nodes.push(N::task(LIST_TASK).pr(4));
+    nodes
+}
+
+/// A host where the first three pull requests added `Ledger`, and the fourth
+/// added `fourth`.
+fn ledger_thrice(head: &str, fourth: &[&str]) -> FakeSources {
+    added_at(
+        head,
+        &[
+            types("src/panel.rs", &["Ledger"]),
+            types("src/store.rs", &["Ledger"]),
+            types("src/shelf.rs", &["Ledger"]),
+            types("src/list.rs", fourth),
+        ],
+    )
+}
+
+#[test]
+fn a_warning_about_three_tasks_is_answered_once_with_separate_and_the_answer_holds() {
+    let mut rig = Rig::with(built_by_four(), ledger_thrice("h1", &[]));
+    let found = pr_warning(&rig);
+    assert_eq!(found["kind"], "added_twice", "{found}");
+    assert_eq!(found["tasks"], json!([SHELF_TASK, BUILT_STORE, PANEL]));
+    assert_eq!(list(&found, "prs").len(), 3, "{found}");
+    assert_eq!(found["settle"]["args"]["answer"], "separate", "{found}");
+
+    rig.settle(answer_warning(
+        &found["key"],
+        "separate",
+        Some("Three ledgers."),
+    ));
+
+    assert_eq!(rig.report("demo")["pr_warnings"], json!([]));
+    for id in [PANEL, BUILT_STORE, SHELF_TASK] {
+        assert_pr_attention(&rig, id, false);
+    }
+    rig.sources = ledger_thrice("h2", &["Unrelated"]);
+    assert_eq!(rig.report("demo")["pr_warnings"], json!([]));
+}
+
+#[test]
+fn an_answered_warning_about_three_tasks_reopens_when_a_fourth_adds_the_name() {
+    let mut rig = Rig::with(built_by_four(), ledger_thrice("h1", &[]));
+    let key = pr_warning(&rig)["key"].clone();
+    rig.settle(answer_warning(&key, "separate", Some("Three ledgers.")));
+
+    rig.sources = ledger_thrice("h2", &["Ledger"]);
+
+    let found = pr_warning(&rig);
+    assert_eq!(found["state"], "reopened", "{found}");
+    assert_eq!(found["key"], key, "{found}");
+    assert_eq!(
+        found["tasks"],
+        json!([LIST_TASK, SHELF_TASK, BUILT_STORE, PANEL])
+    );
+    assert_pr_attention(&rig, LIST_TASK, true);
+}

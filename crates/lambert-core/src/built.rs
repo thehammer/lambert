@@ -10,12 +10,13 @@
 //! - **never appeared**: a name a task was to create is on no added line of
 //!   its pull requests, all of which were read completely.
 //!
-//! The first two are one warning for each pair of tasks. A warning is answered
+//! The first two are one warning for each pair of tasks, except that a name
+//! added by three or more tasks is one warning of its own. A warning is answered
 //! like a join, by an entry in `joins` on the lowest goal above its tasks; the
 //! answer holds while their plans are unchanged and the warning has no name it
 //! did not have then.
 //!
-//! What was not read is never called clean.
+//! What was not read or not compared is never called clean.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -28,6 +29,7 @@ use crate::pr_names::{identity, words, NameKind, PrName, PrNames};
 use crate::schema::{Grain, JoinAnswer, JoinAnswerKind, Node};
 use crate::sources::{PrNamesFact, PrStatus};
 use crate::tree::Tree;
+use crate::write::sha256_hex;
 
 /// The longest line of a warning, in characters.
 const LINE_LIMIT: usize = 200;
@@ -77,7 +79,8 @@ pub struct PrRef {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Warning {
-    /// Made of the tasks only, so that it outlives a later push.
+    /// Made of the task or the two tasks, or of the plan and the name when
+    /// more share it, so that it outlives a later push.
     pub key: String,
     pub kind: WarningKind,
     /// Sorted.
@@ -187,9 +190,10 @@ pub fn compare(tree: &Tree, prs: &[BuiltPr], joins: &[Join]) -> Built {
     for (root, prs) in by_root {
         let plan = Plan::of(tree, root, prs);
         let mut pairs = Pairs::default();
-        plan.planned_elsewhere(&kept_apart, &mut pairs);
-        plan.added_twice(&kept_apart, &mut pairs);
+        let mut groups = plan.added_twice(&kept_apart, &mut pairs);
+        plan.planned_elsewhere(&kept_apart, &mut pairs, &mut groups);
         let mut warnings = pairs.into_warnings(&plan);
+        warnings.extend(groups.into_iter().map(|(key, g)| g.into_warning(root, key)));
         warnings.extend(plan.never_appeared());
         for warning in &mut warnings {
             plan.answer(warning);
@@ -201,7 +205,7 @@ pub fn compare(tree: &Tree, prs: &[BuiltPr], joins: &[Join]) -> Built {
     built.information.sort_by(|a, b| {
         (&a.node_id, &a.pr.url, a.kind, &a.name).cmp(&(&b.node_id, &b.pr.url, b.kind, &b.name))
     });
-    built.checks = checks(&prs, &built.warnings, joins);
+    built.checks = checks(tree, &prs, &built.warnings, joins);
     built
 }
 
@@ -347,6 +351,25 @@ fn is_file(declared: &str) -> bool {
             .is_some_and(|(_, extension)| EXTENSIONS.contains(&extension))
 }
 
+/// Whether a declared entry is one name, such as `Store::load_all`, `load()` or
+/// `enum State`, and not a sentence about something to make.
+fn is_code_name(declared: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "struct", "enum", "trait", "type", "fn", "func", "class", "protocol", "actor",
+    ];
+    // A parameter list follows its name directly; a remark stands apart.
+    if declared.contains(" (") {
+        return false;
+    }
+    let name = without_call(declared).split('<').next().unwrap_or_default();
+    let parts: Vec<&str> = name.split_whitespace().collect();
+    match parts.as_slice() {
+        [_] => true,
+        [keyword, _] => KEYWORDS.contains(keyword),
+        _ => false,
+    }
+}
+
 /// A function of one word is what many modules have, such as `run`.
 fn is_telling(name: &PrName) -> bool {
     name.kind != NameKind::Function || word_count(&name.name) >= 2
@@ -366,8 +389,22 @@ fn word_count(name: &str) -> usize {
         .sum()
 }
 
-/// Who added each name: `(kind, language, identity) → (pull request, name)`.
-type Adders<'p> = BTreeMap<(NameKind, &'p str, String), Vec<(&'p Pr<'p>, &'p PrName)>>;
+/// What makes names of two pull requests one: `(kind, language, identity)`.
+type NameKey<'p> = (NameKind, &'p str, String);
+
+fn name_key(name: &PrName) -> NameKey<'_> {
+    (
+        name.kind,
+        name.language.as_str(),
+        identity(name.kind, &name.name),
+    )
+}
+
+/// Who added each name.
+type Adders<'p> = BTreeMap<NameKey<'p>, Vec<(&'p Pr<'p>, &'p PrName)>>;
+
+/// A task, and the name one of its pull requests adds.
+type Adding<'a, 'p> = (&'a str, &'p Pr<'p>, &'p PrName);
 
 struct Plan<'a, 'p> {
     tree: &'a Tree,
@@ -472,7 +509,12 @@ impl<'a, 'p> Plan<'a, 'p> {
         languages.is_empty() || languages.contains(language)
     }
 
-    fn planned_elsewhere(&self, kept: &KeptApart, pairs: &mut Pairs<'a, 'p>) {
+    fn planned_elsewhere(
+        &self,
+        kept: &KeptApart,
+        pairs: &mut Pairs<'a, 'p>,
+        groups: &mut Groups<'a, 'p>,
+    ) {
         for &pr in &self.prs {
             let Some(own) = self.own(pr).next().and_then(|id| self.node(id)) else {
                 continue;
@@ -486,59 +528,94 @@ impl<'a, 'p> Plan<'a, 'p> {
                 if self.own(pr).any(|id| planners.contains(id)) {
                     continue;
                 }
-                for &planner in planners {
+                let planners: Vec<&str> = planners
+                    .iter()
+                    .copied()
+                    .filter(|p| self.may_be_in(p, &name.language))
+                    .collect();
+                // A plan that never says what it creates has only changes to go
+                // by, and what several tasks change is not one task's to make.
+                if !self.uses_creates && planners.len() > 1 {
+                    continue;
+                }
+                for planner in planners {
                     let is_related = self.own(pr).any(|id| {
                         id == planner
                             || is_above(self.tree, id, planner)
                             || is_above(self.tree, planner, id)
                     });
-                    if is_related
-                        || !self.may_be_in(planner, &name.language)
-                        || is_kept_apart(kept, &name.name, own, planner)
-                    {
+                    if is_related || is_kept_apart(kept, &name.name, own, planner) {
                         continue;
                     }
-                    pairs.add(own, planner, name, pr, false);
+                    match groups.get_mut(&name_key(name)) {
+                        Some(group) => {
+                            group.planners.insert(planner);
+                        }
+                        None => pairs.add(own, planner, name, pr, false),
+                    }
                 }
             }
         }
     }
 
-    fn added_twice(&self, kept: &KeptApart, pairs: &mut Pairs<'a, 'p>) {
+    /// Names added by two tasks go into `pairs`; those added by more are
+    /// returned, one group for each name.
+    fn added_twice(&self, kept: &KeptApart, pairs: &mut Pairs<'a, 'p>) -> Groups<'a, 'p> {
         let mut adders: Adders = BTreeMap::new();
         for &pr in &self.prs {
             for name in pr.added().filter(|n| is_telling(n)) {
-                let key = (
-                    name.kind,
-                    name.language.as_str(),
-                    identity(name.kind, &name.name),
-                );
-                adders.entry(key).or_default().push((pr, name));
+                adders.entry(name_key(name)).or_default().push((pr, name));
             }
         }
+        let mut groups = Groups::new();
+        for (key, adders) in adders {
+            let found = self.same_by_two_tasks(kept, &key.2, &adders);
+            let tasks: BTreeSet<&str> = found.iter().flatten().map(|f| f.0).collect();
+            if tasks.len() >= 3 {
+                groups.insert(key, Group::of(found.as_flattened()));
+                continue;
+            }
+            for [(a, first, one), (b, second, other)] in found {
+                pairs.add(a, b, one, first, true);
+                pairs.add(a, b, other, second, true);
+            }
+        }
+        groups
+    }
+
+    /// Every two of `adders`, all of one name, that are the work of two tasks
+    /// not already kept apart over `shared`.
+    fn same_by_two_tasks(
+        &self,
+        kept: &KeptApart,
+        shared: &str,
+        adders: &[(&'p Pr<'p>, &'p PrName)],
+    ) -> Vec<[Adding<'a, 'p>; 2]> {
         let task_of = |pr: &'p Pr<'p>| {
             self.own(pr)
                 .filter_map(|id| self.node(id))
                 .find(|n| n.grain == Grain::Task)
         };
-        for ((_, _, shared), adders) in &adders {
-            for (i, &(first, one)) in adders.iter().enumerate() {
-                for &(second, other) in &adders[i + 1..] {
-                    // Two pull requests of one task are one piece of work.
-                    if !first.nodes.is_disjoint(&second.nodes) {
-                        continue;
-                    }
-                    let (Some(a), Some(b)) = (task_of(first), task_of(second)) else {
-                        continue;
-                    };
-                    if is_kept_apart(kept, shared, &a.node_id, &b.node_id) {
-                        continue;
-                    }
-                    pairs.add(&a.node_id, &b.node_id, one, first, true);
-                    pairs.add(&a.node_id, &b.node_id, other, second, true);
+        let mut found = Vec::new();
+        for (i, &(first, one)) in adders.iter().enumerate() {
+            for &(second, other) in &adders[i + 1..] {
+                // Two pull requests of one task are one piece of work.
+                if !first.nodes.is_disjoint(&second.nodes) {
+                    continue;
                 }
+                let (Some(a), Some(b)) = (task_of(first), task_of(second)) else {
+                    continue;
+                };
+                if is_kept_apart(kept, shared, &a.node_id, &b.node_id) {
+                    continue;
+                }
+                found.push([
+                    (a.node_id.as_str(), first, one),
+                    (b.node_id.as_str(), second, other),
+                ]);
             }
         }
+        found
     }
 
     /// Judged only for a task whose every pull request was read completely.
@@ -568,7 +645,7 @@ impl<'a, 'p> Plan<'a, 'p> {
                 .interfaces
                 .creates
                 .iter()
-                .filter(|raw| !is_file(raw))
+                .filter(|raw| !is_file(raw) && is_code_name(raw))
                 .map(|raw| name_of(raw))
                 .filter(|name| !words(name).all(appears))
                 .collect();
@@ -697,15 +774,10 @@ impl<'a, 'p> Pairs<'a, 'p> {
             identity(name.kind, &name.name),
             name.language.clone(),
         );
-        let warned = pair.names.entry(key).or_insert_with(|| WarnedName {
-            kind: Some(name.kind),
-            name: name.name.clone(),
-            language: Some(name.language.clone()),
-            files: Vec::new(),
-        });
-        if !warned.files.contains(&name.file) {
-            warned.files.push(name.file.clone());
-        }
+        pair.names
+            .entry(key)
+            .or_insert_with(|| WarnedName::of(name))
+            .add_file(&name.file);
     }
 
     fn into_warnings(self, plan: &Plan) -> Vec<Warning> {
@@ -736,6 +808,110 @@ impl<'a, 'p> Pairs<'a, 'p> {
     }
 }
 
+impl WarnedName {
+    /// `name` as first warned of, in no file yet.
+    fn of(name: &PrName) -> WarnedName {
+        WarnedName {
+            kind: Some(name.kind),
+            name: name.name.clone(),
+            language: Some(name.language.clone()),
+            files: Vec::new(),
+        }
+    }
+
+    fn add_file(&mut self, file: &str) {
+        if !self.files.iter().any(|f| f == file) {
+            self.files.push(file.to_string());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Warnings by name, for three tasks or more
+// ---------------------------------------------------------------------------
+
+/// One name that three or more tasks add.
+#[derive(Default)]
+struct Group<'a, 'p> {
+    adders: BTreeSet<&'a str>,
+    /// Tasks that plan the name too.
+    planners: BTreeSet<&'a str>,
+    prs: BTreeMap<&'p str, &'p Pr<'p>>,
+    name: Option<WarnedName>,
+}
+
+type Groups<'a, 'p> = BTreeMap<NameKey<'p>, Group<'a, 'p>>;
+
+impl<'a, 'p> Group<'a, 'p> {
+    fn of(adding: &[Adding<'a, 'p>]) -> Self {
+        let mut group = Group::default();
+        for &(task, pr, name) in adding {
+            group.adders.insert(task);
+            group.prs.insert(pr.url, pr);
+            group
+                .name
+                .get_or_insert_with(|| WarnedName::of(name))
+                .add_file(&name.file);
+        }
+        group
+    }
+
+    fn into_warning(self, root: &str, (kind, language, identity): NameKey) -> Warning {
+        // A UI text is not put into a key.
+        let known_as = match kind {
+            NameKind::UiString => sha256_hex(identity.as_bytes())[..16].to_string(),
+            _ => identity,
+        };
+        let kind_tag = match kind {
+            NameKind::Type => "type",
+            NameKind::Function => "function",
+            NameKind::File => "file",
+            NameKind::UiString => "ui_string",
+            NameKind::Setting => "setting",
+        };
+        let tasks: BTreeSet<&str> = self.adders.union(&self.planners).copied().collect();
+        let tasks: Vec<String> = tasks.into_iter().map(str::to_string).collect();
+        let verb = if tasks.len() > self.adders.len() {
+            "add or plan"
+        } else {
+            "have"
+        };
+        let before = format!("{} all {verb} ", listed(&tasks));
+        Warning::unanswered(
+            format!("pr_name:{root}:{kind_tag}:{language}:{known_as}"),
+            WarningKind::AddedTwice,
+            &before,
+            tasks,
+            self.prs.values().map(|p| p.reference()).collect(),
+            self.name.into_iter().collect(),
+        )
+    }
+}
+
+/// `a, b and c`, or as many ids as leave room for the name, then `and N more`.
+fn listed(ids: &[String]) -> String {
+    const ROOM: usize = 90;
+    let mut shown = 0;
+    let mut length = 0;
+    for id in ids {
+        length += id.chars().count() + 2;
+        if shown > 0 && length > ROOM {
+            break;
+        }
+        shown += 1;
+    }
+    let rest = ids.len() - shown;
+    if rest > 0 {
+        return format!("{} and {rest} more", ids[..shown].join(", "));
+    }
+    match ids.split_last() {
+        Some((last, before)) if !before.is_empty() => {
+            format!("{} and {last}", before.join(", "))
+        }
+        _ => ids.concat(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The line
 // ---------------------------------------------------------------------------
@@ -746,11 +922,18 @@ fn line(before: &str, names: &[WarnedName], prs: &[PrRef]) -> String {
     let (texts, code): (Vec<&WarnedName>, Vec<&WarnedName>) = names
         .iter()
         .partition(|n| n.kind == Some(NameKind::UiString));
-    let numbers: Vec<String> = prs
+    let mut numbers: Vec<String> = prs
         .iter()
         .filter_map(|p| p.number)
         .map(|n| format!("#{n}"))
         .collect();
+    // A long list of numbers would leave no room for the names.
+    const NUMBERS: usize = 6;
+    if numbers.len() > NUMBERS {
+        let rest = numbers.len() - NUMBERS;
+        numbers.truncate(NUMBERS);
+        numbers.push(format!("{rest} more"));
+    }
     let numbers = if numbers.is_empty() {
         String::new()
     } else {
@@ -788,6 +971,7 @@ fn line(before: &str, names: &[WarnedName], prs: &[PrRef]) -> String {
 // ---------------------------------------------------------------------------
 
 fn checks(
+    tree: &Tree,
     prs: &BTreeMap<&str, Pr>,
     warnings: &[Warning],
     joins: &[Join],
@@ -821,13 +1005,30 @@ fn checks(
                     });
                 }
             }
-            (pr.url.to_string(), check(pr, found, open_joins))
+            let check = check(pr, not_compared(tree, pr), found, open_joins);
+            (pr.url.to_string(), check)
         })
         .collect()
 }
 
-/// A partial reading is never clean.
-fn check(pr: &Pr, warnings: Vec<Warning>, open_joins: Vec<OpenJoin>) -> PrCheck {
+/// Why `pr` was not compared with all it should have been.
+fn not_compared(tree: &Tree, pr: &Pr) -> Option<String> {
+    let has_no_plan = pr.nodes.iter().any(|id| root_of(tree, id).is_none());
+    if has_no_plan {
+        return Some("not compared: no plan above its node could be read".to_string());
+    }
+    let is_task = |id: &&str| tree.node(id).is_some_and(|f| f.node.grain == Grain::Task);
+    (!pr.nodes.iter().any(is_task))
+        .then(|| "not compared with other pull requests: it is linked to a goal".to_string())
+}
+
+/// A partial reading or comparison is never clean.
+fn check(
+    pr: &Pr,
+    not_compared: Option<String>,
+    warnings: Vec<Warning>,
+    open_joins: Vec<OpenJoin>,
+) -> PrCheck {
     let (head, partial, unread) = match pr.facts {
         PrNamesFact::Checked { head, names } => (Some(head.clone()), names.partial.clone(), None),
         PrNamesFact::NotChecked { why } => (None, None, Some(format!("names not read: {why}"))),
@@ -840,10 +1041,12 @@ fn check(pr: &Pr, warnings: Vec<Warning>, open_joins: Vec<OpenJoin>) -> PrCheck 
     } else {
         unread
     };
+    let gaps: Vec<String> = not_compared.into_iter().chain(partial).collect();
+    let gaps = (!gaps.is_empty()).then(|| gaps.join("; "));
     let (state, why) = match left_out {
         Some(why) => (CheckState::NotChecked, Some(why)),
-        None if !warnings.is_empty() => (CheckState::Warnings, partial),
-        None if is_partial => (CheckState::NotChecked, partial),
+        None if !warnings.is_empty() => (CheckState::Warnings, gaps),
+        None if gaps.is_some() => (CheckState::NotChecked, gaps),
         None => (CheckState::Clean, None),
     };
     PrCheck {

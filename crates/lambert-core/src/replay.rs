@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::built::{compare, BuiltPr, CheckState, Information, Warning};
 use crate::joins::{self, JoinKind, JoinState};
 use crate::pr_names::{read, ChangedFile, FileStatus};
-use crate::scan::Repository;
+use crate::scan::{Repository, Snapshot};
 use crate::schema::Status;
 use crate::sources::{PrNamesFact, PrStatus};
 use crate::tree::Tree;
@@ -69,6 +69,14 @@ pub struct UnknownNode {
     pub node_id: String,
 }
 
+/// A node file that did not parse, or has no root above it: its pull requests
+/// are compared with nothing.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnreadNode {
+    pub path: PathBuf,
+    pub why: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Totals {
     pub joins: usize,
@@ -78,6 +86,9 @@ pub struct Totals {
     pub information: usize,
     pub not_checked: usize,
     pub unknown_nodes: usize,
+    pub unread_nodes: usize,
+    /// The pull requests of the unread nodes.
+    pub prs_affected: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -87,6 +98,7 @@ pub struct Replay {
     pub information: Vec<Information>,
     pub not_checked: Vec<NotChecked>,
     pub unknown_nodes: Vec<UnknownNode>,
+    pub unread_nodes: Vec<UnreadNode>,
     pub totals: Totals,
 }
 
@@ -186,10 +198,12 @@ fn read_facts(facts_dir: &Path) -> Result<Vec<Facts>, ReplayError> {
 }
 
 /// Run the replay. With `goal`, only what has a task or a side at or beneath it
-/// is reported; a facts file for an unknown node is always reported.
+/// is reported; a facts file for an unknown node and a node file that was not
+/// read are always reported.
 pub fn run(root: &Path, facts_dir: &Path, goal: Option<&str>) -> Result<Replay, ReplayError> {
     let facts = read_facts(facts_dir)?;
-    let tree = Tree::build(&Repository::new(root.to_path_buf()).scan());
+    let snapshot = Repository::new(root.to_path_buf()).scan();
+    let tree = Tree::build(&snapshot);
     if tree.nodes().is_empty() {
         return Err(ReplayError::NoPlan(root.to_path_buf()));
     }
@@ -236,6 +250,15 @@ pub fn run(root: &Path, facts_dir: &Path, goal: Option<&str>) -> Result<Replay, 
         });
     }
 
+    let (unread_nodes, unread_ids) = unread(&tree, &snapshot);
+    let prs_affected: HashSet<&str> = prs
+        .iter()
+        .map(|p| (&p.url, &p.node_id))
+        .chain(unknown_nodes.iter().map(|u| (&u.url, &u.node_id)))
+        .filter(|(_, node_id)| unread_ids.contains(node_id.as_str()))
+        .map(|(url, _)| url.as_str())
+        .collect();
+
     let all_joins = joins::find(&tree);
     let built = compare(&tree, &prs, &all_joins);
     let is_done = |id: &str| tree.node(id).is_some_and(|f| f.node.status == Status::Done);
@@ -280,6 +303,8 @@ pub fn run(root: &Path, facts_dir: &Path, goal: Option<&str>) -> Result<Replay, 
         information: information.len(),
         not_checked: not_checked.len(),
         unknown_nodes: unknown_nodes.len(),
+        unread_nodes: unread_nodes.len(),
+        prs_affected: prs_affected.len(),
     };
     Ok(Replay {
         joins,
@@ -287,8 +312,35 @@ pub fn run(root: &Path, facts_dir: &Path, goal: Option<&str>) -> Result<Replay, 
         information,
         not_checked,
         unknown_nodes,
+        unread_nodes,
         totals,
     })
+}
+
+/// The node files that were not read into a plan, and the ids they stand for.
+fn unread(tree: &Tree, snapshot: &Snapshot) -> (Vec<UnreadNode>, HashSet<String>) {
+    let mut files = Vec::new();
+    let mut ids = HashSet::new();
+    for file in &snapshot.unregistered {
+        files.push(UnreadNode {
+            path: file.path.clone(),
+            why: format!("{}: {}", file.reason.as_str(), file.detail),
+        });
+        // A node file is named for its node.
+        let stem = file.path.file_stem().and_then(|s| s.to_str());
+        ids.extend(stem.map(str::to_string));
+    }
+    for file in tree.nodes() {
+        if tree.root_of(&file.node.node_id).is_none() {
+            files.push(UnreadNode {
+                path: file.path.clone(),
+                why: "no root above it could be read".to_string(),
+            });
+            ids.insert(file.node.node_id.clone());
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    (files, ids)
 }
 
 impl Replay {
@@ -334,12 +386,23 @@ impl Replay {
         for u in &self.unknown_nodes {
             writeln!(out, "  {} {}", u.node_id, u.url)?;
         }
+        writeln!(out, "\nNode files not read")?;
+        for n in &self.unread_nodes {
+            writeln!(out, "  {}: {}", n.path.display(), n.why)?;
+        }
         let t = self.totals;
         writeln!(
             out,
             "\nTotals: {} joins, {} warnings ({} names), {} information, {} not checked, \
-             {} unknown nodes",
-            t.joins, t.warnings, t.warned_names, t.information, t.not_checked, t.unknown_nodes
+             {} unknown nodes, {} node files not read ({} PRs affected)",
+            t.joins,
+            t.warnings,
+            t.warned_names,
+            t.information,
+            t.not_checked,
+            t.unknown_nodes,
+            t.unread_nodes,
+            t.prs_affected
         )
     }
 }
