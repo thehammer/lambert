@@ -158,6 +158,7 @@ const JOIN_ANSWERS: &[(&str, JoinAnswerKind)] = &[
     ("same_thing", JoinAnswerKind::SameThing),
     ("order", JoinAnswerKind::Order),
     ("side_by_side", JoinAnswerKind::SideBySide),
+    ("dropped", JoinAnswerKind::Dropped),
 ];
 
 /// Validate front matter YAML (the text between the fences) into a [`Node`].

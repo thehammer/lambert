@@ -13,13 +13,20 @@ mod common;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
-use common::{job, pr_facts, pr_url, FakeSources, JobFactsExt, PrFactsExt};
+use common::{
+    added_name, checked, job, pr_facts, pr_names, pr_url, FakeSources, JobFactsExt, PrFactsExt,
+};
+use lambert_core::clock::FixedClock;
+use lambert_core::config::LambertSettings;
 use lambert_core::conflicts::conflicts;
+use lambert_core::engine::{Engine, EngineConfig};
 use lambert_core::gate::{check, MAX_PRODUCTION_FILES};
 use lambert_core::history::HistoryEntry;
 use lambert_core::links::{link_all, Links};
+use lambert_core::pr_names::NameKind;
 use lambert_core::render::{
     list_json, node_json, row_json, with_ancestors, with_children, NodeJsonInput,
 };
@@ -1151,4 +1158,74 @@ fn a_node_done_on_main_carries_no_not_done_because_key() {
             assert!(shape.get("not_done_because").is_none(), "{id}: {shape}");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// L6: pr_warnings
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pr_warnings_appear_on_rows_and_node_answers_only_when_there_are_some() {
+    let url = |n: u32| pr_url("owner/repo", n);
+    let fake = [(1, "src/cx.g.a.rs"), (2, "src/cx.g.b.rs")]
+        .into_iter()
+        .fold(FakeSources::new(), |host, (n, file)| {
+            let names = pr_names(vec![added_name(NameKind::Type, "Ledger", file)]);
+            host.with_pr(pr_facts(&url(n), PrStatus::Open))
+                .with_names(&url(n), checked("h1", names))
+        });
+    let e = env(vec![
+        goal("cx.g", "ready", ""),
+        task("cx.g.a", "ready", "prs: [\"owner/repo#1\"]\n"),
+        task("cx.g.b", "ready", "prs: [\"owner/repo#2\"]\n"),
+        task("cx.g.other", "ready", ""),
+    ]);
+    let state = tempfile::tempdir().unwrap();
+    let engine = Engine::open(EngineConfig {
+        root: e.dir.path().to_path_buf(),
+        state_dir: state.path().to_path_buf(),
+        clock: Arc::new(FixedClock(
+            Utc.with_ymd_and_hms(2026, 12, 22, 12, 0, 0).unwrap(),
+        )),
+        settings: LambertSettings::default(),
+    })
+    .expect("the engine opens");
+    let view = engine.read_view(&fake).expect("the view is read");
+    let row = |id: &str| {
+        row_json(
+            id,
+            view.tree(),
+            view.computed(),
+            view.links(),
+            view.attention(),
+        )
+    };
+    let answer = |id: &str| {
+        node_json(NodeJsonInput {
+            id,
+            tree: view.tree(),
+            computed: view.computed(),
+            links: view.links(),
+            attention: view.attention(),
+            include_context: false,
+            include_body: false,
+            depth: 0,
+            frame_run: None,
+            history: Vec::new(),
+            body: "",
+        })
+    };
+
+    let held = &view.computed().node("cx.g.a").unwrap().pr_warnings;
+    assert_eq!(held.len(), 1);
+    let expected = json!([{ "key": held[0].key, "line": held[0].line }]);
+    assert_eq!(row("cx.g.a")["pr_warnings"], expected);
+    assert_eq!(answer("cx.g.a")["pr_warnings"], expected);
+    let attention = row("cx.g.a")["attention"].clone();
+    assert!(
+        attention.as_array().unwrap().contains(&json!("pr_warning")),
+        "{attention}"
+    );
+    assert!(row("cx.g.other").get("pr_warnings").is_none());
+    assert!(answer("cx.g.other").get("pr_warnings").is_none());
 }

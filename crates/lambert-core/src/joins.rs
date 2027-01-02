@@ -34,7 +34,8 @@ use crate::tree::Tree;
 use crate::write::sha256_hex;
 
 mod statements;
-use statements::{name_of, without_call, Said, Vocabulary};
+pub(crate) use statements::{name_of, without_call};
+use statements::{Said, Vocabulary};
 
 /// A file this many unfinished tasks touch is busy.
 const BUSY_FILE_TASKS: usize = 5;
@@ -303,7 +304,7 @@ fn in_ticks(names: &BTreeSet<String>) -> String {
 }
 
 /// The languages of the files a node touches.
-fn file_languages(node: &Node) -> BTreeSet<&'static str> {
+pub(crate) fn file_languages(node: &Node) -> BTreeSet<&'static str> {
     touched(node)
         .iter()
         .filter_map(|path| {
@@ -398,7 +399,7 @@ fn plans(tree: &Tree) -> impl Iterator<Item = Plan<'_>> {
 }
 
 /// Abandoned and superseded nodes are not part of the plan any more.
-fn is_live(node: &Node) -> bool {
+pub(crate) fn is_live(node: &Node) -> bool {
     node.status != Status::Abandoned && node.superseded_by.is_none()
 }
 

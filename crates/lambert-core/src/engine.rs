@@ -11,7 +11,7 @@
 //! [`crate::tree`], [`crate::links`], [`crate::status`], [`crate::board`] and
 //! [`crate::write`]. Who writes, and whether they may, is the host's call.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -21,17 +21,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use chrono::{DateTime, Utc};
 
 use crate::board::attention;
+use crate::built::{compare, Built, BuiltPr, PrCheck};
 use crate::clock::{today_central, Clock};
 use crate::config::LambertSettings;
 use crate::editor::YamlOut;
 use crate::events::store::{EventStore, KeepProvider};
 use crate::events::summarize::SummaryStore;
 use crate::history::{HistoryEntry, HistoryLog};
+use crate::joins::OpenJoin;
 use crate::links::{link_all, LinkedPr, Links};
 use crate::runs::RunStore;
 use crate::scan::{Repository, Snapshot, Unregistered};
 use crate::schema::{Grain, Status};
-use crate::sources::{LinkSources, PrStatus};
+use crate::sources::{LinkSources, PrNamesFact, PrStatus};
 use crate::status::{compute, latest_job, sync_plan, Computed, FrameRunView, Reason, SyncPlan};
 use crate::tree::Tree;
 use crate::write::{apply_changeset, rewrite_front_matter, Changeset, FileOp, KeyEdit, WriteError};
@@ -144,6 +146,7 @@ struct Computation {
     tree: Tree,
     links: Links,
     computed: Computed,
+    built: Built,
     runs: HashMap<String, FrameRunView>,
 }
 
@@ -315,12 +318,15 @@ impl Engine {
         let tree = Tree::build(&snapshot);
         let links = link_all(&tree, sources, self.root());
         let runs = self.runs.views();
-        let computed = compute(&tree, &links, &runs);
+        let mut computed = compute(&tree, &links, &runs);
+        let built = compare_prs(&tree, &links, sources, &computed);
+        show_pr_warnings(&built, &links, &mut computed);
         Computation {
             snapshot,
             tree,
             links,
             computed,
+            built,
             runs,
         }
     }
@@ -337,6 +343,7 @@ impl Engine {
             mut tree,
             links,
             computed,
+            built,
             runs,
         } = c;
         let now = self.clock().now();
@@ -373,6 +380,7 @@ impl Engine {
             tree,
             links,
             computed,
+            built,
             attention,
             epochs,
             as_of: now,
@@ -511,6 +519,61 @@ impl Engine {
     }
 }
 
+/// Compare what the linked pull requests added with the plans. The host is
+/// asked once for each, and only about canonical URLs.
+fn compare_prs(
+    tree: &Tree,
+    links: &Links,
+    sources: &dyn LinkSources,
+    computed: &Computed,
+) -> Built {
+    let mut facts: HashMap<&str, Option<PrNamesFact>> = HashMap::new();
+    let mut prs = Vec::new();
+    for file in tree.nodes() {
+        let id = &file.node.node_id;
+        for pr in links.node(id).iter().flat_map(|l| &l.prs) {
+            let fact = facts.entry(&pr.url).or_insert_with(|| {
+                sources
+                    .canonical_pr(&pr.url)
+                    .map(|_| sources.pr_names(&pr.url))
+            });
+            if let Some(fact) = fact {
+                prs.push(BuiltPr {
+                    node_id: id.clone(),
+                    url: pr.url.clone(),
+                    status: pr.status,
+                    facts: fact.clone(),
+                });
+            }
+        }
+    }
+    compare(tree, &prs, computed.joins())
+}
+
+/// Put each unanswered warning on the tasks of its open and merged pull
+/// requests.
+fn show_pr_warnings(built: &Built, links: &Links, computed: &mut Computed) {
+    for warning in built.warnings.iter().filter(|w| w.is_open()) {
+        for task in &warning.tasks {
+            let has_one = links.node(task).is_some_and(|l| {
+                l.prs.iter().any(|p| {
+                    matches!(p.status, PrStatus::Open | PrStatus::Merged)
+                        && warning.prs.iter().any(|w| w.url == p.url)
+                })
+            });
+            if has_one {
+                computed.add_pr_warning(
+                    task,
+                    OpenJoin {
+                        key: warning.key.clone(),
+                        line: warning.line.clone(),
+                    },
+                );
+            }
+        }
+    }
+}
+
 /// Add `updated: <today in Chicago>` to every edit op that edits something.
 /// Create and prepend ops render `updated` themselves.
 pub fn set_updated_today(cs: &mut Changeset, now: DateTime<Utc>) {
@@ -532,6 +595,7 @@ pub struct View {
     tree: Tree,
     links: Links,
     computed: Computed,
+    built: Built,
     attention: HashMap<String, Vec<Reason>>,
     epochs: HashMap<String, u32>,
     as_of: DateTime<Utc>,
@@ -552,6 +616,38 @@ impl View {
 
     pub fn computed(&self) -> &Computed {
         &self.computed
+    }
+
+    /// What was found about the names pull requests added.
+    pub fn built(&self) -> &Built {
+        &self.built
+    }
+
+    /// The answer for each linked pull request, by canonical URL.
+    pub fn pr_checks(&self) -> &BTreeMap<String, PrCheck> {
+        &self.built.checks
+    }
+
+    /// Canonical URLs of the pull requests whose names the host should have:
+    /// linked, open or merged, under a root that is not done or abandoned.
+    /// Open ones first, each group sorted, each URL once.
+    pub fn pr_urls_to_check(&self) -> Vec<String> {
+        let ids: Vec<&str> = self
+            .tree
+            .nodes()
+            .iter()
+            .map(|f| f.node.node_id.as_str())
+            .filter(|id| {
+                let root = self.tree.root_of(id);
+                let status = root.and_then(|r| self.computed.node(&r.node.node_id));
+                status.is_some_and(|c| !c.status.is_closed())
+            })
+            .collect();
+        let mut urls = self.pr_urls(ids.iter().copied(), |p| p.status == PrStatus::Open);
+        let merged = self.pr_urls(ids.iter().copied(), |p| p.status == PrStatus::Merged);
+        let merged: Vec<String> = merged.into_iter().filter(|u| !urls.contains(u)).collect();
+        urls.extend(merged);
+        urls
     }
 
     /// Attention reasons by node id.

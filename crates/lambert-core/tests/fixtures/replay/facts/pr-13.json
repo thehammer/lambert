@@ -1,0 +1,18 @@
+{
+  "url": "https://example.test/owner/repo/pull/13",
+  "node_id": "demo.app.core",
+  "status": "merged",
+  "merged_at": "2026-12-20T15:00:00Z",
+  "head": "abc13",
+  "files": [
+    {
+      "sha": "0f0f0f",
+      "filename": "core/src/stop.rs",
+      "status": "added",
+      "additions": 1,
+      "deletions": 0,
+      "changes": 1,
+      "patch": "@@ -0,0 +1,1 @@\n+pub struct RouteStop;"
+    }
+  ]
+}

@@ -14,14 +14,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeZone, Utc};
-use common::{job, FakeSources, JobFactsExt};
+use common::{added_name, checked, job, pr_facts, pr_names, pr_url, FakeSources, JobFactsExt};
+use lambert_core::built::CheckState;
 use lambert_core::clock::FixedClock;
 use lambert_core::config::{JobPlanSettings, LambertSettings};
 use lambert_core::engine::{Engine, EngineConfig};
 use lambert_core::links::link_all;
 use lambert_core::ops::{call, OpContext, ToolError};
+use lambert_core::pr_names::{NameKind, PrName};
 use lambert_core::scan::Repository;
-use lambert_core::sources::JobState;
+use lambert_core::sources::{DocPrint, JobFacts, JobState, LinkSources, PrFacts, PrStatus};
 use lambert_core::status::compute;
 use lambert_core::tree::Tree;
 use lambert_core::validate::{parse, split, Split};
@@ -115,6 +117,13 @@ impl N {
 
     fn jobs(mut self, ids: &[&str]) -> N {
         self.jobs = strings(ids);
+        self
+    }
+
+    /// Link pull request `owner/repo#number` by hand.
+    fn pr(mut self, number: u32) -> N {
+        self.extra
+            .push_str(&format!("prs: [\"owner/repo#{number}\"]\n"));
         self
     }
 
@@ -2083,4 +2092,423 @@ fn stored_answers_survive_node_update_and_resolve_unchanged() {
         "resolve edited the file: {after}"
     );
     assert!(after.contains(STORED), "{after}");
+}
+
+// ---------------------------------------------------------------------------
+// L6: warnings about what pull requests added
+// ---------------------------------------------------------------------------
+
+const BUILT_STORE: &str = "demo.net.store";
+
+fn url(number: u32) -> String {
+    pr_url("owner/repo", number)
+}
+
+/// Two tasks in different goals with one pull request each, and a goal that has
+/// no part in it.
+fn built() -> Vec<N> {
+    vec![
+        N::goal("demo"),
+        N::goal("demo.ui"),
+        N::task(PANEL).pr(1),
+        N::goal("demo.net"),
+        N::task(BUILT_STORE).pr(2),
+        N::goal("demo.cli"),
+    ]
+}
+
+fn types(file: &str, names: &[&str]) -> Vec<PrName> {
+    names
+        .iter()
+        .map(|n| added_name(NameKind::Type, n, file))
+        .collect()
+}
+
+/// A host where pull request `n` is open and added `prs[n - 1]` at `head`.
+fn added_at(head: &str, prs: &[Vec<PrName>]) -> FakeSources {
+    prs.iter()
+        .zip(1..)
+        .fold(FakeSources::new(), |host, (names, n)| {
+            host.with_pr(pr_facts(&url(n), PrStatus::Open))
+                .with_names(&url(n), checked(head, pr_names(names.clone())))
+        })
+}
+
+/// Both pull requests added `Ledger`.
+fn ledger_twice() -> FakeSources {
+    added_at(
+        "h1",
+        &[
+            types("src/panel.rs", &["Ledger"]),
+            types("src/store.rs", &["Ledger"]),
+        ],
+    )
+}
+
+#[track_caller]
+fn pr_warning(rig: &Rig) -> Value {
+    let report = rig.report("demo");
+    let warnings = list(&report, "pr_warnings");
+    assert_eq!(warnings.len(), 1, "{report}");
+    warnings[0].clone()
+}
+
+fn answer_warning(key: &Value, answer: &str, reason: Option<&str>) -> Value {
+    let mut args = json!({ "node_id": "demo", "join": key, "answer": answer });
+    if let Some(reason) = reason {
+        args["reason"] = json!(reason);
+    }
+    args
+}
+
+#[track_caller]
+fn assert_pr_attention(rig: &Rig, id: &str, wanted: bool) {
+    let attention = ids(&rig.get(id)["attention"]);
+    assert_eq!(
+        attention.contains(&"pr_warning".to_string()),
+        wanted,
+        "{id}: {attention:?}"
+    );
+}
+
+fn statuses(rig: &Rig) -> Vec<Value> {
+    [
+        "demo",
+        "demo.ui",
+        PANEL,
+        "demo.net",
+        BUILT_STORE,
+        "demo.cli",
+    ]
+    .iter()
+    .map(|id| rig.get(id)["status"].clone())
+    .collect()
+}
+
+#[test]
+fn lambert_joins_lists_a_pr_warning_with_its_prs_its_names_and_how_to_answer() {
+    let rig = Rig::with(built(), ledger_twice());
+
+    let found = pr_warning(&rig);
+
+    assert_eq!(found["kind"], "added_twice", "{found}");
+    assert_eq!(found["state"], "open");
+    assert_eq!(found["tasks"], json!([BUILT_STORE, PANEL]));
+    let mut prs = list(&found, "prs").clone();
+    prs.sort_by_key(|p| p["number"].as_u64());
+    assert_eq!(
+        json!(prs),
+        json!([{ "url": url(1), "number": 1 }, { "url": url(2), "number": 2 }])
+    );
+    let name = &list(&found, "names")[0];
+    assert_eq!(name["kind"], "type", "{found}");
+    assert_eq!(name["name"], "Ledger");
+    assert_eq!(name["language"], "rust");
+    assert_eq!(list(name, "files").len(), 2);
+    assert!(found["line"].is_string() && found["key"].is_string());
+    assert_eq!(found["settle"]["tool"], "lambert.join_settle", "{found}");
+    assert_eq!(found["settle"]["args"]["join"], found["key"]);
+    assert_eq!(rig.report("demo")["counts"]["prs_not_checked"], 0);
+}
+
+#[test]
+fn a_pr_warning_is_listed_for_every_goal_above_one_of_its_tasks_and_no_other() {
+    let rig = Rig::with(built(), ledger_twice());
+
+    for goal in ["demo", "demo.ui", "demo.net"] {
+        assert_eq!(list(&rig.report(goal), "pr_warnings").len(), 1, "{goal}");
+    }
+    assert_eq!(rig.report("demo.cli")["pr_warnings"], json!([]));
+}
+
+// L6-8
+#[test]
+fn a_pr_warning_changes_no_status_and_answering_it_removes_its_attention() {
+    let without_names = Rig::with(
+        built(),
+        FakeSources::new()
+            .with_pr(pr_facts(&url(1), PrStatus::Open))
+            .with_pr(pr_facts(&url(2), PrStatus::Open)),
+    );
+    let rig = Rig::with(built(), ledger_twice());
+    assert_eq!(statuses(&rig), statuses(&without_names));
+    let raised = ["demo", "demo.ui", PANEL, "demo.net", BUILT_STORE];
+    for id in raised {
+        assert_pr_attention(&rig, id, true);
+    }
+    assert_pr_attention(&rig, "demo.cli", false);
+
+    let key = pr_warning(&rig)["key"].clone();
+    rig.settle(answer_warning(&key, "separate", Some("Two ledgers.")));
+
+    for id in raised {
+        assert_pr_attention(&rig, id, false);
+        assert!(rig.get(id).get("pr_warnings").is_none(), "{id}");
+    }
+    assert_eq!(statuses(&rig), statuses(&without_names));
+    assert_eq!(rig.report("demo")["pr_warnings"], json!([]));
+    let all = rig.full_report("demo");
+    assert_eq!(list(&all, "pr_warnings")[0]["state"], "answered", "{all}");
+    let stored = rig.front("demo")["joins"].clone();
+    assert_eq!(stored[0]["key"], key, "{stored}");
+    assert_eq!(stored[0]["answer"], "separate", "{stored}");
+    let view = rig.engine.read_view(&rig.sources).unwrap();
+    for check in view.pr_checks().values() {
+        assert!(matches!(check.state, CheckState::Clean));
+        assert!(check.warnings.is_empty());
+    }
+}
+
+#[test]
+fn a_name_never_added_is_answered_with_dropped_and_a_reason_and_nothing_else() {
+    let mut nodes = built();
+    nodes[2] = N::task(PANEL).creates(&["Ledger"]).pr(1);
+    let rig = Rig::with(nodes, added_at("h1", &[Vec::new(), Vec::new()]));
+    let found = pr_warning(&rig);
+    assert_eq!(found["kind"], "never_appeared", "{found}");
+    assert!(found["names"][0]["kind"].is_null(), "{found}");
+    assert_eq!(found["names"][0]["name"], "Ledger");
+    let key = found["key"].clone();
+
+    for (answer, reason) in [("separate", Some("R.")), ("dropped", None)] {
+        rig.refused(
+            "lambert.join_settle",
+            answer_warning(&key, answer, reason),
+            "invalid_args",
+        );
+    }
+    rig.settle(answer_warning(
+        &key,
+        "dropped",
+        Some("Not needed after all."),
+    ));
+
+    assert_eq!(rig.report("demo")["pr_warnings"], json!([]));
+    assert_pr_attention(&rig, PANEL, false);
+    let stored = rig.front("demo.ui")["joins"].clone();
+    assert_eq!(stored[0]["answer"], "dropped", "{stored}");
+}
+
+#[test]
+fn a_name_added_twice_takes_neither_dropped_nor_an_owner_and_needs_a_reason() {
+    let rig = Rig::with(built(), ledger_twice());
+    let key = pr_warning(&rig)["key"].clone();
+
+    let mut owner = answer_warning(&key, "owner", None);
+    owner["owner"] = json!(PANEL);
+    for args in [
+        answer_warning(&key, "dropped", Some("R.")),
+        answer_warning(&key, "separate", None),
+        owner,
+    ] {
+        rig.refused("lambert.join_settle", args, "invalid_args");
+    }
+}
+
+#[test]
+fn dropped_is_refused_on_an_ordinary_join() {
+    let rig = Rig::new(twice());
+
+    rig.refused(
+        "lambert.join_settle",
+        settle_args("dropped", json!({ "reason": "R." })),
+        "invalid_args",
+    );
+}
+
+#[test]
+fn an_answered_pr_warning_opens_again_when_a_sides_approach_changes() {
+    let rig = Rig::with(built(), ledger_twice());
+    let key = pr_warning(&rig)["key"].clone();
+    rig.settle(answer_warning(&key, "separate", Some("Two ledgers.")));
+
+    rig.write(&N {
+        summary: "Do the probe work another way.",
+        ..N::task(BUILT_STORE).pr(2)
+    });
+
+    let found = pr_warning(&rig);
+    assert_eq!(found["state"], "reopened", "{found}");
+    assert_eq!(found["key"], key);
+    assert_pr_attention(&rig, BUILT_STORE, true);
+}
+
+#[test]
+fn a_later_push_asks_again_only_when_it_adds_a_new_name_to_the_warning() {
+    let mut rig = Rig::with(built(), ledger_twice());
+    let key = pr_warning(&rig)["key"].clone();
+    rig.settle(answer_warning(&key, "separate", Some("Two ledgers.")));
+
+    rig.sources = added_at(
+        "h2",
+        &[
+            types("src/panel.rs", &["Ledger", "OnlyPanel"]),
+            types("src/moved_store.rs", &["Ledger"]),
+        ],
+    );
+    assert_eq!(rig.report("demo")["pr_warnings"], json!([]));
+    assert_pr_attention(&rig, PANEL, false);
+
+    rig.sources = added_at(
+        "h3",
+        &[
+            types("src/panel.rs", &["Ledger", "Shelf"]),
+            types("src/store.rs", &["Ledger", "Shelf"]),
+        ],
+    );
+    let found = pr_warning(&rig);
+    assert_ne!(found["state"], "answered", "{found}");
+    assert_pr_attention(&rig, PANEL, true);
+}
+
+#[test]
+fn a_name_two_tasks_were_answered_to_keep_separate_is_not_a_pr_warning() {
+    let mut nodes = twice();
+    nodes[2] = panel().pr(1);
+    nodes[6] = store().pr(2);
+    let rig = Rig::with(
+        nodes,
+        added_at(
+            "h1",
+            &[
+                types("src/panel.rs", &["PanelState"]),
+                types("src/store.rs", &["PanelState"]),
+            ],
+        ),
+    );
+    assert_eq!(list(&rig.report("demo"), "pr_warnings").len(), 1);
+
+    rig.settle(separate());
+
+    assert_eq!(rig.full_report("demo")["pr_warnings"], json!([]));
+    assert_pr_attention(&rig, PANEL, false);
+}
+
+// ---------------------------------------------------------------------------
+// L6-9: what a host reads back
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pr_checks_give_each_linked_prs_head_and_open_joins_and_no_unlinked_pr() {
+    let mut nodes = twice();
+    nodes[2] = panel().pr(1);
+    nodes[3] = N::task(THEME).pr(2);
+    let host = added_at("h7", &[types("src/panel.rs", &["PanelState"]), Vec::new()])
+        .with_names(&url(99), checked("h9", pr_names(Vec::new())));
+    let rig = Rig::with(nodes, host);
+
+    let view = rig.engine.read_view(&rig.sources).unwrap();
+
+    let checks = view.pr_checks();
+    assert_eq!(checks.keys().cloned().collect::<Vec<_>>(), [url(1), url(2)]);
+    for check in checks.values() {
+        assert_eq!(check.head.as_deref(), Some("h7"));
+    }
+    let open: Vec<&str> = checks[&url(1)]
+        .open_joins
+        .iter()
+        .map(|j| j.key.as_str())
+        .collect();
+    assert_eq!(open, [TWICE]);
+    assert!(checks[&url(2)].open_joins.is_empty());
+}
+
+#[test]
+fn the_prs_to_check_are_the_open_then_the_merged_ones_of_unfinished_plans() {
+    let finished = N {
+        status: "done",
+        ..N::goal("shipped")
+    };
+    let dropped = N {
+        status: "abandoned",
+        ..N::goal("old")
+    };
+    let host = [
+        (1, PrStatus::Merged),
+        (2, PrStatus::Open),
+        (3, PrStatus::Closed),
+        (4, PrStatus::Open),
+        (5, PrStatus::Merged),
+    ]
+    .into_iter()
+    .fold(FakeSources::new(), |host, (n, status)| {
+        host.with_pr(pr_facts(&url(n), status))
+    })
+    .with_job(job("job-5").state(JobState::Succeeded).pr_url(&url(5)));
+    let rig = Rig::with(
+        vec![
+            N::goal("demo"),
+            N::task("demo.merged").pr(1),
+            N::task("demo.open").pr(2),
+            N::task("demo.closed").pr(3),
+            dropped,
+            N::task("old.left").pr(4),
+            finished,
+            N {
+                status: "done",
+                ..N::task("shipped.it").jobs(&["job-5"])
+            },
+        ],
+        host,
+    );
+
+    let view = rig.engine.read_view(&rig.sources).unwrap();
+
+    for root in ["shipped", "old"] {
+        let status = view.computed().node(root).unwrap().status;
+        assert!(status.is_closed(), "{root}: {status:?}");
+    }
+    assert_eq!(view.pr_urls_to_check(), [url(2), url(1)]);
+}
+
+// ---------------------------------------------------------------------------
+// L6-7: a host that says nothing about names
+// ---------------------------------------------------------------------------
+
+/// A host written before pull-request names: it has no `pr_names`.
+struct NoNames(FakeSources);
+
+impl LinkSources for NoNames {
+    fn jobs(&self) -> &[JobFacts] {
+        self.0.jobs()
+    }
+
+    fn doc_print(&self, path: &Path) -> Option<DocPrint> {
+        self.0.doc_print(path)
+    }
+
+    fn canonical_pr(&self, raw: &str) -> Option<String> {
+        self.0.canonical_pr(raw)
+    }
+
+    fn pr(&self, canonical_url: &str) -> Option<PrFacts> {
+        self.0.pr(canonical_url)
+    }
+}
+
+#[test]
+fn a_host_that_cannot_supply_pr_names_has_every_pr_not_checked_and_none_clean() {
+    let rig = Rig::unread(built(), FakeSources::new());
+    let host = NoNames(ledger_twice());
+
+    let report = call(
+        &rig.engine,
+        &host,
+        "lambert.joins",
+        &json!({ "node_id": "demo" }),
+        OpContext {
+            by: "tester",
+            now: now(),
+        },
+    )
+    .unwrap_or_else(|e| panic!("{}", e.to_json()));
+    let view = rig.engine.read_view(&host).unwrap();
+
+    assert_eq!(report["counts"]["prs_not_checked"], 2, "{report}");
+    assert_eq!(report["pr_warnings"], json!([]));
+    assert_eq!(view.pr_checks().len(), 2);
+    for check in view.pr_checks().values() {
+        assert!(matches!(check.state, CheckState::NotChecked));
+        assert!(check.why.as_deref().is_some_and(|w| !w.is_empty()));
+    }
 }

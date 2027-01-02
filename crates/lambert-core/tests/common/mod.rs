@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
-use lambert_core::sources::{DocPrint, JobFacts, JobState, Landed, LinkSources, PrFacts, PrStatus};
+use lambert_core::pr_names::{NameKind, PrName, PrNames};
+use lambert_core::sources::{
+    DocPrint, JobFacts, JobState, Landed, LinkSources, PrFacts, PrNamesFact, PrStatus,
+};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -184,6 +187,50 @@ impl PrFactsExt for PrFacts {
 }
 
 // ---------------------------------------------------------------------------
+// Names a pull request added
+// ---------------------------------------------------------------------------
+
+/// One name added in `file`; its language follows the file's extension.
+pub fn added_name(kind: NameKind, name: &str, file: &str) -> PrName {
+    let language = match file.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("rs") => "rust",
+        Some("swift") => "swift",
+        Some("toml") => "toml",
+        Some(ext) => ext,
+        None => "other",
+    };
+    PrName {
+        kind,
+        name: name.to_string(),
+        language: language.to_string(),
+        file: file.to_string(),
+    }
+}
+
+/// A pull request read completely: these names, and each of them that is an
+/// identifier as an added word too.
+pub fn pr_names(names: Vec<PrName>) -> PrNames {
+    let added_words = names
+        .iter()
+        .map(|n| n.name.clone())
+        .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .collect();
+    PrNames {
+        names,
+        added_words,
+        partial: None,
+    }
+}
+
+/// A checked answer made for the commit `head`.
+pub fn checked(head: &str, names: PrNames) -> PrNamesFact {
+    PrNamesFact::Checked {
+        head: head.to_string(),
+        names,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // FakeSources
 // ---------------------------------------------------------------------------
 
@@ -197,12 +244,15 @@ impl PrFactsExt for PrFacts {
 ///   through; anything else is `None` unless scripted with
 ///   [`FakeSources::canonical`].
 /// - `pr(url)` answers from scripted facts keyed by canonical URL.
+/// - `pr_names(url)` answers from [`FakeSources::with_names`]; anything else is
+///   not checked.
 #[derive(Default)]
 pub struct FakeSources {
     jobs: Vec<JobFacts>,
     docs: HashMap<PathBuf, DocPrint>,
     canonical: HashMap<String, String>,
     prs: HashMap<String, PrFacts>,
+    names: HashMap<String, PrNamesFact>,
     doc_print_calls: Mutex<Vec<PathBuf>>,
     canonical_pr_calls: Mutex<Vec<String>>,
     pr_calls: Mutex<Vec<String>>,
@@ -236,6 +286,12 @@ impl FakeSources {
 
     pub fn with_pr(mut self, facts: PrFacts) -> Self {
         self.prs.insert(facts.url.clone(), facts);
+        self
+    }
+
+    /// Script what is known of the names the pull request at `url` added.
+    pub fn with_names(mut self, url: &str, fact: PrNamesFact) -> Self {
+        self.names.insert(url.to_string(), fact);
         self
     }
 
@@ -291,5 +347,14 @@ impl LinkSources for FakeSources {
             .unwrap()
             .push(canonical_url.to_string());
         self.prs.get(canonical_url).cloned()
+    }
+
+    fn pr_names(&self, canonical_url: &str) -> PrNamesFact {
+        self.names
+            .get(canonical_url)
+            .cloned()
+            .unwrap_or_else(|| PrNamesFact::NotChecked {
+                why: "no names are cached".to_string(),
+            })
     }
 }

@@ -409,7 +409,10 @@ fn join_decision(join: &Join, answer: &JoinAnswer) -> String {
         JoinAnswerKind::SameThing => {
             format!("This is one thing in {}.", join.sides.join(", "))
         }
-        JoinAnswerKind::Order | JoinAnswerKind::SideBySide => String::new(),
+        // Not answers to a join.
+        JoinAnswerKind::Order | JoinAnswerKind::SideBySide | JoinAnswerKind::Dropped => {
+            String::new()
+        }
     };
     let mut lines = vec![decided];
     let extras = [

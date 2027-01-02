@@ -183,6 +183,8 @@ pub enum JoinAnswerKind {
     SameThing,
     Order,
     SideBySide,
+    /// The name a task was to create is no longer needed. See [`crate::built`].
+    Dropped,
 }
 
 /// One side of an answered join: the node, and what it had planned then.
